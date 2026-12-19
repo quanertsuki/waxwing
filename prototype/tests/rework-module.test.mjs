@@ -8,11 +8,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {createFakeWorker} from './fake-worker.mjs';
 import './isolate.mjs';
-import {createManager} from '../manager.mjs';
+import {createManager} from '../../src/manager.mjs';
 import {UsageModule} from '../../src/usage/module.mjs';
 import {TaskRework} from '../../src/tasks/rework.mjs';
 import {TaskRepository} from '../../src/tasks/repository.mjs';
 import {TaskTransaction} from '../../src/tasks/transaction.mjs';
+import {capabilitiesFor} from '../../src/providers/registry.mjs';
+import {RoundSpecBuilder} from '../../src/providers/round-spec.mjs';
 
 const LIMITS = {
   enabled: true,
@@ -56,7 +58,7 @@ function baseTask(extra = {}) {
     rounds: [{number: 1}],
     workspace: 'C:/work/example',
     sessionId: 'session-1',
-    provider: {name: 'test', type: 'dsh-sdk', model: 'model'},
+    provider: {name: 'test', type: 'openai-chat', model: 'model', supportsReasoning: true},
     maxTokens: 1024,
     effort: 'high',
     ...extra,
@@ -73,6 +75,7 @@ function reworkWith({
 } = {}) {
   return new TaskRework({
     usage,
+    rounds: new RoundSpecBuilder({capabilities: capabilitiesFor, maxTokens: 1024}),
     maxRounds,
     isShuttingDown: () => shuttingDown,
     runtimeFacts: () => ({live: true, closing: false, ...facts}),
@@ -123,7 +126,10 @@ const CASES = [
   },
   {
     name: 'a missing runtime cannot resume the DSH session',
-    facts: {live: false},
+    facts: {
+      live: false,
+      continuationRefusal: 'Original runtime is gone; this DSH cannot resume sessionId session-1 in a new runtime; create a new task for follow-up work',
+    },
     expect: {allowed: false, reason: /Original runtime is gone.*session-1/},
   },
   {
@@ -217,12 +223,13 @@ for (const row of CASES) {
       assert.equal(decision.record.usageLimits.blockRequests, row.expect.usageLimits.blockRequests);
       assert.equal(decision.record.lastLimitOverride.at, '2026-10-29T00:00:00.000Z');
       assert.equal(decision.record.lastLimitOverride.reason, 'operator approval');
-      assert.equal(decision.event.kind, 'limit_override');
-      assert.equal(decision.event.at, undefined, 'the journal owns the event stamp');
-      assert.equal(decision.event.overrideAt, undefined);
+      assert.equal(decision.events.length, 1);
+      assert.equal(decision.events[0].kind, 'limit_override');
+      assert.equal(decision.events[0].at, undefined, 'the journal owns the event stamp');
+      assert.equal(decision.events[0].overrideAt, undefined);
     } else {
       assert.deepEqual(decision.record, {});
-      assert.equal(decision.event, null);
+      assert.deepEqual(decision.events, []);
     }
   });
 }
@@ -239,7 +246,7 @@ test('status refusal and rework refusal share the blocked limit text', () => {
   assert.equal(statusReason, decision.reason);
 });
 
-test('rework validates request fields before reading metrics or mutating the task', () => {
+test('rework checks task existence and provider effort before reading metrics or mutating the task', () => {
   const calls = [];
   const usage = new UsageModule({
     configuration: LIMITS,
@@ -254,18 +261,16 @@ test('rework validates request fields before reading metrics or mutating the tas
   const task = baseTask();
 
   assert.throws(() => rework.decide(null), /Unknown task/);
-  assert.throws(() => rework.decide(task, []), /Arguments must be an object/);
-  assert.throws(() => rework.decide(task, {prompt: '   '}), /Nonempty prompt/);
-  assert.throws(() => rework.decide(task, {prompt: 'next', maxTokens: 0}), /maxTokens/);
   assert.throws(() => rework.decide(task, {prompt: 'next', effort: 'low'}), /effort must be one of high, max/);
   assert.deepEqual(calls, []);
   assert.equal(task.lastLimitOverride, undefined);
 });
 
 test('an unsupported provider refuses an explicit effort', () => {
-  const rework = reworkWith({providerSupportsEffort: () => false});
+  const rework = reworkWith();
+  const task = baseTask({provider: {name: 'test', type: 'dsh-sdk', model: 'model'}});
   assert.throws(
-    () => rework.decide(baseTask(), {prompt: 'next', effort: 'max'}),
+    () => rework.decide(task, {prompt: 'next', effort: 'max'}),
     /effort is not supported by provider "test" \(dsh-sdk\)/,
   );
 });
@@ -290,12 +295,12 @@ test('a prepareRun gate failure leaves the task record and journal unchanged', a
 
   const transaction = new TaskTransaction({
     runtime: {
-      get: () => ({phase: 'busy'}),
+      facts: () => ({phase: 'busy'}),
       waitForRelease: async () => false,
       createRoundId: () => 'round-2',
     },
     repository,
-    save: task => repository.commit(task),
+    commit: (task, events = []) => repository.commit(task, events),
   });
 
   await assert.rejects(

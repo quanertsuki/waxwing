@@ -131,13 +131,12 @@ test('unreliable cost cannot warn or block while the request total still can', (
   assert.equal(requestBlocked.costLimitReliable, false);
 });
 
-test('override parsing is strict, bounded, and requires a reason', () => {
+test('override parsing projects the catalogue-validated override fields', () => {
   assert.deepEqual(parseOverride({}), {enabled: false, reason: null});
   assert.deepEqual(parseOverride({overrideLimits: true, overrideReason: 'one round'}),
     {enabled: true, reason: 'one round'});
-  assert.throws(() => parseOverride({overrideLimits: 'true'}), /boolean/);
-  assert.throws(() => parseOverride({overrideLimits: true}), /nonempty/);
-  assert.throws(() => parseOverride({overrideLimits: true, overrideReason: 'x'.repeat(1001)}), /1000/);
+  assert.deepEqual(parseOverride({overrideLimits: false, overrideReason: 'noted'}),
+    {enabled: false, reason: 'noted'});
 });
 
 test('rework decisions preserve base refusals and override only one blocked limit', () => {

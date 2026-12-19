@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {apply,name} from '../budget-plugin.mjs';
-import {writeRoundBudget,budgetFileFor} from '../budget.mjs';
+import {apply,name} from '../../src/providers/budget-plugin.mjs';
+import {writeRoundBudget,budgetFileFor} from '../../src/tasks/budget.mjs';
 
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 const dir=path.join(HERE,'.tmp','plugin');

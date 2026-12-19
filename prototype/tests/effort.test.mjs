@@ -2,8 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {DEFAULT_EFFORT, assertEffort, parseOptionalEffort, resolveRoundEffort} from '../effort.mjs';
-import {OpenAIChatAdapter} from '../providers/openai-chat.mjs';
+import {DEFAULT_EFFORT, assertEffort, parseOptionalEffort, resolveRoundEffort} from '../../src/tasks/effort.mjs';
+import {OpenAIChatAdapter} from '../../src/providers/adapters/openai-chat.mjs';
+import {capabilitiesFor} from '../../src/providers/registry.mjs';
+import {RoundSpecBuilder} from '../../src/providers/round-spec.mjs';
 
 test('effort accepts only high and max, and defaults to high',()=>{
   assert.equal(DEFAULT_EFFORT,'high');
@@ -43,15 +45,24 @@ test('openai-chat sends reasoning_effort when the provider supports reasoning',a
   try {
     const adapter=new OpenAIChatAdapter({name:'reasoning',type:'openai-chat',baseUrl:base,
       apiKey:'test-key',model:'group/waxwing',supportsReasoning:true});
-    const result=await adapter.run({prompt:'hi',history:[],tools:[],maxTokens:16,effort:'max'});
+    const rounds=new RoundSpecBuilder({capabilities:capabilitiesFor,maxTokens:16,defaultEffort:'high'});
+    const result=await adapter.run({
+      round:{prompt:'hi',tools:[],maxTokens:16,effort:rounds.resolveEffort({name:'reasoning',type:'openai-chat',supportsReasoning:true},{requested:'max'}),
+        budgetFile:null,conversationFile:null},
+    });
     assert.equal(result.text,'ok');
     assert.equal(bodies[0].reasoning_effort,'max');
     assert.equal(bodies[0].model,'group/waxwing');
     assert.equal(bodies[0].max_tokens,16);
 
-    const plain=new OpenAIChatAdapter({name:'plain',type:'openai-chat',baseUrl:base,
+    const plainProvider={name:'plain',type:'openai-chat'};
+    const plain=new OpenAIChatAdapter({...plainProvider,baseUrl:base,
       apiKey:'test-key',model:'group/waxwing'});
-    await plain.run({prompt:'hi',history:[],tools:[],maxTokens:16,effort:'high'});
+    assert.equal(rounds.resolveEffort(plainProvider),null);
+    await plain.run({
+      round:{prompt:'hi',tools:[],maxTokens:16,effort:rounds.resolveEffort(plainProvider),
+        budgetFile:null,conversationFile:null},
+    });
     assert.equal('reasoning_effort' in bodies[1],false);
   } finally {
     await new Promise(resolve=>server.close(resolve));

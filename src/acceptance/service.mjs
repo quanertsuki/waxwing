@@ -248,29 +248,31 @@ export class AcceptanceService {
   }
 
   /**
-   * Persist an acceptance and its report through one module-owned sequence.
-   * The caller supplies the already-validated lifecycle record and the save
-   * adapter; report/hash persistence is inserted between acceptance and
-   * lifecycle save so no caller can save one without the other.
+   * Persist an acceptance, its report, and the accepted event through one
+   * commit. Report and record persist together: a failed commit rolls the
+   * report back, so no caller can save an acceptance without its evidence.
    */
-  acceptAndSave(task, {evidence, save} = {}) {
-    if (typeof save !== 'function') throw new Error('save dependency is required');
+  acceptAndCommit(task, {evidence, commit} = {}) {
+    if (typeof commit !== 'function') throw new Error('commit dependency is required');
     if (typeof evidence !== 'string' || !evidence.trim()) throw new Error(EVIDENCE_ERROR);
     const accepted = {...task, acceptance: {evidence, at: this.now()}};
-    return this.writeReportAndSave(accepted, {save}).task;
+    return this.writeReportAndCommit(accepted, {
+      commit,
+      events: [{kind: 'accepted', evidence}],
+    }).task;
   }
 
   /**
-   * Persist a report and the task that carries its hash as one sequence. The
-   * previous report is restored if the task save fails, so no caller can leave
+   * Persist a report and the task that carries its hash as one commit. The
+   * previous report is restored if the commit fails, so no caller can leave
    * an archived report that no record points at.
    */
-  writeReportAndSave(task, {save} = {}) {
-    if (typeof save !== 'function') throw new Error('save dependency is required');
+  writeReportAndCommit(task, {commit, events = []} = {}) {
+    if (typeof commit !== 'function') throw new Error('commit dependency is required');
     const report = this.beginReport(task);
     let saved;
     try {
-      saved = save({...task, reportHash: report.hash});
+      saved = commit({...task, reportHash: report.hash}, events);
     } catch (error) {
       report.rollback();
       throw error;
@@ -279,10 +281,10 @@ export class AcceptanceService {
     return {task: saved, file: report.file, hash: report.hash};
   }
 
-  /** Persist a refreshed report and its new hash as one module-owned step. */
-  exportAndSave(task, {save} = {}) {
-    if (typeof save !== 'function') throw new Error('save dependency is required');
-    return this.writeReportAndSave(task, {save});
+  /** Persist a refreshed report and its new hash through one commit. */
+  exportAndCommit(task, {commit} = {}) {
+    if (typeof commit !== 'function') throw new Error('commit dependency is required');
+    return this.writeReportAndCommit(task, {commit});
   }
 
   /** Deletion preview; every precondition lives in previewTaskDeletion. */

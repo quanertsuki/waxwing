@@ -8,8 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 // Isolation must load before manager/common so the data root is fixed.
 import './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const ROOT=runtimeContext().root;
 import {AcceptanceService} from '../../src/acceptance/service.mjs';
 import {TaskRepository} from '../../src/tasks/repository.mjs';
@@ -87,7 +87,11 @@ test('a failed final save restores the report and leaves the task retryable', as
     });
     let records = new Map([[ID, {w: {pid: 7}, closing: false}]]);
     const runtime = {
-      get: id => records.get(id) ?? null,
+      facts: id => {
+        const rec = records.get(id);
+        if (!rec) return null;
+        return {phase: rec.phase ?? 'idle', closing: Boolean(rec.closing), live: rec.phase !== 'exited'};
+      },
       has: id => records.has(id),
       hasExited: () => true,
       beginClose: id => {
@@ -109,11 +113,11 @@ test('a failed final save restores the report and leaves the task retryable', as
     };
 
     let failClosed = true;
-    const save = value => {
+    const commit = (value, events = []) => {
       if (failClosed && value.status === 'closed') throw new Error('disk full');
-      return repository.save(value);
+      return repository.commit(value, events);
     };
-    const transaction = new TaskTransaction({runtime, repository, save, acceptance});
+    const transaction = new TaskTransaction({runtime, repository, commit, acceptance});
 
     await assert.rejects(() => transaction.stop(ID, {closed: true}), /disk full/);
     assert.equal(fs.existsSync(path.join(reportsDir, `${ID}.md`)), false, 'the new report is rolled back');

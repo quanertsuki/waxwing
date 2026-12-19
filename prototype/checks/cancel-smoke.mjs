@@ -1,8 +1,8 @@
 // Manual experiment: real DSH starts a timed command, the delegating Agent cancels it.
 import fs from 'node:fs';
 import path from 'node:path';
-import {ensureServer,request} from './client.mjs';
-import {HERE} from './common.mjs';
+import {ensureServer,request} from '../../src/adapters/client.mjs';
+import {PROTOTYPE_DIR as HERE} from '../../src/config/context.mjs';
 await ensureServer();
 const workspace=path.resolve(HERE,`../demo-workspace/cancel-${Date.now()}`);fs.mkdirSync(workspace,{recursive:true});
 const task=await request('create',{workspace,plan:'验证运行中的命令可以取消',criteria:'取消后 finished.txt 不应出现',

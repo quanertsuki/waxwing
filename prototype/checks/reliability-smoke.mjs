@@ -16,9 +16,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {handle} from '../mcp.mjs';
-import {request} from '../client.mjs';
-import {runtimeContext,canonicalPath,canonicalExistingPath,isDriveRoot,pathsOverlap} from '../common.mjs';
+import {handle} from '../../src/adapters/mcp.mjs';
+import {request} from '../../src/adapters/client.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
+import {
+  canonicalPath,
+  canonicalExistingPath,
+  isDriveRoot,
+  pathsOverlap,
+} from '../../src/paths/path-utils.mjs';
 const ROOT=runtimeContext().root;
 
 const HERE=path.dirname(fileURLToPath(import.meta.url));

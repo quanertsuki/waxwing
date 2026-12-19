@@ -10,9 +10,9 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createFakeWorker} from './fake-worker.mjs';
 import {REAL_ROOT, TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
-import {conversationFileFor} from '../../src/providers/conversation.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
+import {conversationFileFor, readConversation, saveConversation} from '../../src/providers/conversation.mjs';
 
 const ROOT = runtimeContext().root;
 const config = {...runtimeContext().config};
@@ -56,27 +56,37 @@ function workerFactory(sightings) {
       pid: pid++,
       onRun: ({message, worker, reply}) => {
         const roundId = message.roundId;
-        const file = message.conversationFile ?? null;
+        const file = message.round.conversationFile ?? null;
         sightings.push({
           taskId: message.task.id,
           conversationFile: file,
           existedAtDispatch: file ? fs.existsSync(file) : null,
         });
         reply.ready({roundId, ownerMarker: message.ownerMarker});
-        if (message.prompt.includes('[no-ack]')) {
+        if (message.round.prompt.includes('[no-ack]')) {
           setTimeout(() => worker.exit(0), 120);
           return;
         }
         reply.ack(roundId);
-        if (message.prompt.includes('[hold]')) return;
+        if (message.round.prompt.includes('[hold]')) return;
         if (file) {
           fs.mkdirSync(path.dirname(file), {recursive: true});
-          fs.appendFileSync(file, `${JSON.stringify({prompt: message.prompt})}\n`);
+          const stored = readConversation(file);
+          saveConversation(file, [...stored.rounds, {
+            roundId,
+            provider: message.task.provider?.name ?? 'test-provider',
+            model: 'test-model',
+            finishReason: 'completed',
+            messages: [
+              {role: 'user', content: message.round.prompt},
+              {role: 'assistant', content: 'done'},
+            ],
+          }]);
         }
         setImmediate(() => {
           reply.result(roundId, {text: 'done'});
           reply.release(roundId);
-          if (message.prompt.includes('[exit]')) setImmediate(() => worker.exit(0));
+          if (message.round.prompt.includes('[exit]')) setImmediate(() => worker.exit(0));
         });
       },
     });

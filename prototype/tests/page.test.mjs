@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import './isolate.mjs';
-import {createManager} from '../manager.mjs';
+import {createManager} from '../../src/manager.mjs';
 import {ResearchReport} from '../../src/research/report.mjs';
 import {DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, pageOf} from '../../src/view/page.mjs';
 

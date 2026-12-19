@@ -13,15 +13,17 @@ interface.
 | --- | --- |
 | `src/app.mjs` | Public composition root and stable exports |
 | `src/operations/catalogue.mjs` | One operation table: fields, defaults, bounds, entry exposure, annotations, shared validation, CLI parsing, and stable error codes used by the manager, CLI, MCP, and HTTP gateway |
+| `src/operations/errors.mjs` | Typed operation failures carrying a stable `code` and HTTP status from the place the domain rejects the request |
 | `src/config/load.mjs` | Configuration layering: `config.json`, the per-user local override, and environment aliases become one resolved object; no import-time reads |
 | `src/config/context.mjs` | One frozen runtime context per manager: resolved config plus data, runs, reports, runtime, research, providers, and pricing paths |
 | `src/config/data-root.mjs` | Data-directory creation and the copy-only legacy migration, both against an explicit context |
-| `src/config/paths.mjs` | One path resolution for launchers: `node cli.mjs paths` prints the data root, token file, HTTP URL, and manager script the desktop consumes |
+| `src/config/paths.mjs` | One path resolution for launchers: `node src/adapters/cli.mjs paths` prints the data root, token file, HTTP URL, and `src/server.mjs` manager entry the desktop consumes |
 | `src/config/service.mjs` | The only interpreter of provider files and editable settings: Node-side validation, naming, legacy local-config migration, and restart reporting |
-| `src/storage/durable-file.mjs` | Atomic text/JSON writes with transient-rename retry, replace-with-backup transactions, and the shared SHA-256 |
-| `src/adapters/client.mjs` | Loopback client: one request shape, token source, and server launcher keyed by the runtime context |
+| `src/storage/durable-file.mjs` | Atomic text/JSON writes with transient-rename retry, owner-only `atomicJson`, replace-with-backup transactions, and the shared SHA-256 |
+| `src/storage/record.mjs` | Shared deep freeze for repository records: indexed records and snapshots are immutable once handed out |
+| `src/adapters/client.mjs` | Loopback client: one request shape, token source, and the canonical `src/server.mjs` launcher keyed by the runtime context |
 | `src/adapters/cli.mjs` | CLI adapter; command parsing and help are generated from the operation catalogue |
-| `src/adapters/mcp.mjs` | MCP stdio adapter with `waxwing_*` names and `ds_*` aliases; tool schemas come from the operation catalogue |
+| `src/adapters/mcp.mjs` | MCP stdio adapter with `waxwing_*` names, the deprecated `ds_*` aliases and their removal version, and tool schemas from the operation catalogue |
 | `src/paths/path-utils.mjs` | Lexical and symlink-aware path comparison shared by workspace ownership, managed-data checks, and research |
 | `src/tasks/repository.mjs` | Task index, deeply frozen records, atomic `task.json`, and the single commit path: save the record, then append events with the next monotonic sequence |
 | `src/tasks/budget.mjs` | Output-budget validation, inheritance, and the per-round budget file |
@@ -36,21 +38,24 @@ interface.
 | `src/workspace/lease-manager.mjs` | Exclusive workspace leases, overlap checks, cleanup |
 | `src/workspace/git.mjs` | Git probes, base commits, worktrees, status, diff, branches |
 | `src/runtime/protocol.mjs` | Round IDs, every message constructor and validator shared by manager and Worker, the round-scoped message set, heartbeat constants |
-| `src/runtime/module.mjs` | Single-round lifecycle: dispatch, ACK, heartbeat, terminal, release, exit, fallback handoff; owns the release and exit gates; a handle is retained until `forget`, so a failed final save stays retryable |
+| `src/runtime/module.mjs` | Single-round lifecycle: dispatch, ACK, heartbeat, terminal, release, exit, fallback handoff; owns the release and exit gates; a handle is retained until `forget`, so a failed final save stays retryable; owns `runtime.json` writes, restart recovery, and frozen snapshots, which are the only runtime state handed to other modules |
+| `src/runtime/snapshot.mjs` | Normalizes a persisted runtime record into the frozen read-only snapshot shape shared by Runtime, views, transactions, and lease checks |
 | `src/runtime/settlement.mjs` | One projection from every runtime fact (terminal, startup failure, fallback failure, ACK timeout, process error/exit, close, restart identity) to the task status, event, lease conclusion, and handle decision |
+| `src/runtime/continuation.mjs` | One read-only rework continuation decision from runtime facts, persisted record identity, and workspace lease verification |
 | `src/runtime/identity.mjs` | Process termination: an owned handle is killed directly (tree on Windows, `SIGKILL` elsewhere); a PID recovered after a restart is killed only after task ID, owner marker, and command line match |
 | `src/acceptance/service.mjs` | Reports, hashes, deletion manifests, human grants; owns the report+record commit and the policy appendix |
 | `src/research/state.mjs` | Shard-to-batch state machine, cancellation preservation, terminal classification, and `shardCapturePatch`, which decides what a captured shard view means |
-| `src/research/repository.mjs` | Batch storage, atomic `batch.json`, and crash-window orphan reconciliation |
+| `src/research/repository.mjs` | Batch storage, deeply frozen records, one commit path for `batch.json` plus an optional prepared report transaction, and crash-window orphan reconciliation that writes a new record |
 | `src/research/capture.mjs` | Evidence reader/writer for one shard: task result or workspace fallback, plus the error file |
-| `src/research/report.mjs` | Aggregate report projection, atomic write, hash, and paging |
+| `src/research/report.mjs` | Aggregate report projection, prepared report transactions that commit or roll back with the batch record, hash, and paging |
 | `src/research/service.mjs` | Research orchestration over a narrow interface (`shardView`, `closeShard`, `cancelTask`): scratch workspaces, serialized refresh, partial results |
 | `src/tasks/execution-policy.mjs` | Round-start policy read, bounded prompt appendix, and report provenance |
 | `src/usage/policy.mjs` | Limit validation, inheritance, threshold matrix, one-round override decision |
 | `src/usage/metrics.mjs` | Usage metrics only: pricing, the incremental event index, and cost projection; no limits and no global configuration |
 | `src/usage/module.mjs` | One usage seam: metrics plus limit inheritance, threshold evaluation, list flags, and the one-round override decision |
-| `prototype/usage.mjs` | Legacy usage entry point forwarding to metrics and the module |
+| `src/usage/legacy.mjs` | Implementation behind the deprecated `prototype/usage.mjs` call shape; new callers use `UsageModule` |
 | `src/providers/registry.mjs` | Provider discovery, built-in provider names, adapter selection, declared capabilities, and task preparation |
+| `src/providers/round-spec.mjs` | Provider capability defaults and the frozen per-round specification built from task state, provider capabilities, and configuration |
 | `src/providers/adapters/base.mjs` | Provider adapter interface: one round in, bare DSH-format events out, declarative capabilities |
 | `src/providers/adapters/dsh-sdk.mjs` | DSH SDK adapter: one long-lived harness session, the task runtime patch, and the per-round budget file |
 | `src/providers/adapters/openai-chat.mjs` | OpenAI-compatible adapter: tool loop, streaming, an injectable HTTP transport, and file-backed rework continuity |
@@ -58,10 +63,10 @@ interface.
 | `src/providers/budget-plugin.mjs` | DSH plugin mounted into a task runtime; applies the task's budget file to every conversation request |
 | `src/worker/tools.mjs` | Worker-side bash/read/write tool set and executor; `write_file` stays inside the workspace |
 | `src/providers/adapter-cache.mjs` | One adapter per Provider identity inside a Worker process |
-| `prototype/manager.mjs` | Composition root: builds one manager from an explicit context and injectable runtime dependencies |
-| `prototype/server.mjs` | HTTP gateway process: binds the configured port, writes the token, and fronts one manager |
-| `prototype/worker.mjs` | Worker process: runs one round through the task's Provider adapter |
-| `prototype/` | Compatibility forwarders for the `0.1` import paths and entry points; implementations live under `src/` |
+| `src/manager.mjs` | Composition root: builds one manager from an explicit context and injectable runtime dependencies |
+| `src/server.mjs` | HTTP gateway process: binds the configured port, writes the token, and fronts one manager |
+| `src/worker.mjs` | Worker process: runs one round through the task's Provider adapter |
+| `prototype/` | Deprecated `0.1` compatibility forwarders (retained through `0.3.x`, removed in `0.4.0`) plus configuration, pricing, and execution-policy resources |
 
 The manager is assembled, not imported: the launcher resolves one
 `createRuntimeContext`, then passes it to `createManager`, which forwards the
@@ -72,19 +77,27 @@ different contexts therefore share no task state and can run in one process.
 Modules such as the repository, acceptance service, and workspace lease manager
 receive those dependencies at construction instead of reaching for globals.
 
-`0.1` uses an incremental extraction rather than a full manager rewrite. The
-service files above are the public module boundaries. The coordinator remains
-the single owner of a task lifecycle, so adapters and desktop commands never
-write task state directly. Every file under `prototype/` except the manager,
-server, worker, and legacy usage entry forwards to a `src/` module.
+The coordinator remains the single owner of a task lifecycle, so adapters and
+desktop commands never write task state directly. Core modules and tests import
+`src/` paths directly. `prototype/` contains only deprecated forwarding entries
+plus configuration resources; every forwarder names its canonical `src/` target
+and its retirement version (`0.3.x` retained, `0.4.0` removed). The `ds_*` MCP
+aliases and their retirement version live in `src/adapters/mcp.mjs`; the
+`DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` environment aliases follow the same
+retirement schedule.
 
 The release safety net discovers its inputs instead of listing them: the test
 runner imports every `prototype/tests/*.test.mjs`, the release check requires
-every `src/**/*.mjs`, and the portable desktop backend copies exactly the
-`prototype/` files `package.json` publishes. Tests build Worker messages through
-the same protocol module: `prototype/tests/fake-worker.mjs` is the only
+every `src/**/*.mjs`, and the portable desktop backend copies all of `src/`
+plus the files `package.json` publishes, derived once in
+`scripts/package-files.mjs`. Tests build Worker messages through the same
+protocol module: `prototype/tests/fake-worker.mjs` is the shared in-process
 spawned-process fixture, so a protocol change breaks one file instead of nine
-hand-written copies.
+hand-written copies. `worker-smoke.test.mjs` adds real Worker processes for the
+openai-chat streaming tool loop and the manager-to-Worker DSH budget-plugin
+chain; the minimal SDK checkout under `prototype/tests/fixtures/dsh-sdk/`
+provides the external harness import for that chain and mounts inserted patch
+plugins through their real `apply()`.
 
 The operation catalogue is the single source for the loopback gateway, CLI, and
 MCP tool surface. It declares each operation's fields, bounds, defaults, entry
@@ -102,8 +115,10 @@ paths, then reads and writes providers and settings through manager operations
 as task creation; a saved provider or limit cannot fail later in `create` for a
 reason the desktop did not see. Settings saves report `restartRequired` because
 the manager read its limits at startup, while provider file changes are live.
-The desktop task types are generated from the same contract fixture the Rust
-and JavaScript tests read.
+The desktop task types, request/response constants, and the Rust task models
+and transport constants are generated by `scripts/generate-task-contract.mjs`
+from the `src/tasks/view.mjs` schema and the same contract fixture the Rust and
+JavaScript tests read, so hand-written mirrors do not drift.
 
 ## Provider seam
 
@@ -114,8 +129,9 @@ earlier rounds (`sessionContinuity`: `false`, `'process'`, or `'file'`), and
 whether the task needs a runtime patch and a per-round budget file — so the
 manager and the Worker ask the adapter what a round receives. The DSH SDK
 adapter owns its harness session and the task runtime patch; the openai-chat
-adapter owns its tool loop and accepts an injected HTTP transport, so its tests
-need no loopback server.
+adapter owns its tool loop and accepts an injected HTTP transport for direct
+adapter tests, while `worker-smoke.test.mjs` drives the same tool loop through
+a real Worker process over a loopback SSE endpoint.
 
 For `'file'` continuity the manager names `runs/<id>/conversation.jsonl` in the
 run message and the adapter reads it at round start and rewrites it atomically

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {packageFiles} from './package-files.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -67,20 +68,20 @@ export function prepareDesktopResources({root = ROOT, resources} = {}) {
   assertInsideResources(target, backend);
   assertInsideResources(target, nodeDir);
 
-  const {files, errors} = prototypeResourceFiles({root});
+  const {files, errors} = packageFiles({root});
   if (errors.length > 0) throw new Error(errors.join('\n'));
 
   fs.rmSync(backend, {recursive: true, force: true});
   fs.rmSync(nodeDir, {recursive: true, force: true});
-  fs.mkdirSync(path.join(backend, 'prototype'), {recursive: true});
+  fs.mkdirSync(backend, {recursive: true});
   fs.mkdirSync(nodeDir, {recursive: true});
 
-  fs.cpSync(path.join(root, 'src'), path.join(backend, 'src'), {recursive: true});
-  for (const name of files) {
-    fs.copyFileSync(path.join(root, 'prototype', name), path.join(backend, 'prototype', name));
+  for (const file of files) {
+    const target = path.join(backend, file);
+    assertInsideResources(backend, target);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.copyFileSync(path.join(root, file), target);
   }
-  fs.cpSync(path.join(root, 'prototype/providers'), path.join(backend, 'prototype/providers'), {recursive: true});
-  fs.copyFileSync(path.join(root, 'package.json'), path.join(backend, 'package.json'));
 
   const nodeSource = process.platform === 'win32'
     && fs.existsSync(path.join(path.dirname(process.execPath), 'node.exe'))

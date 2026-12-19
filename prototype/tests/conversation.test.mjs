@@ -180,20 +180,28 @@ test('the tool schema counts against the window', () => {
 });
 
 test('the run message carries an optional conversation file', () => {
-  const base = {
-    roundId: 'round-01234567-89ab-cdef-0123-456789abcdef',
-    task: {id: 'task-0123456789ab'},
+  const round = {
     prompt: 'work',
     maxTokens: 1024,
+    effort: null,
+    tools: null,
+    budgetFile: null,
+    conversationFile: null,
+  };
+  const base = {
+    roundId: 'round-01234567-89ab-cdef-0123-456789abcdef',
+    task: {id: 'task-0123456789ab', provider: {name: 'chat', type: 'openai-chat'}},
+    round,
     ownerMarker: 'owner',
   };
-  assert.equal('conversationFile' in runMessage(base), false);
+  assert.equal('conversationFile' in runMessage(base).round, true);
+  assert.equal(runMessage(base).round.conversationFile, null);
   const file = path.join(base.task.id, CONVERSATION_FILE_NAME);
-  const message = runMessage({...base, conversationFile: file});
-  assert.equal(message.conversationFile, file);
+  const message = runMessage({...base, round: {...round, conversationFile: file}});
+  assert.equal(message.round.conversationFile, file);
   assert.equal(parseRunMessage(message).ok, true);
   for (const conversationFile of ['', 3, {}, ['x']]) {
-    const parsed = parseRunMessage({...message, conversationFile});
+    const parsed = parseRunMessage({...message, round: {...message.round, conversationFile}});
     assert.equal(parsed.ok, false);
     assert.match(parsed.reason, /conversationFile/);
   }

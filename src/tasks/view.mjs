@@ -51,7 +51,7 @@ export function taskListView(task, {
     provider: task.provider?.name,
     model: task.model,
     error,
-    runtimeHealth: runtimeHealth ?? task.runtimeHealth ?? task.runtime?.health ?? 'unknown',
+    runtimeHealth: runtimeHealth ?? task.runtimeHealth ?? 'unknown',
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     usage,
@@ -79,6 +79,7 @@ export function taskSummaryView(task, {
   resultTotalChars,
   reworkBlockedReason,
   runtimeHealth,
+  runtime = null,
   effort,
   workspaceMode,
   sourceWorkspace,
@@ -97,8 +98,8 @@ export function taskSummaryView(task, {
     baseCommit: task.workspaceLease?.baseCommit ?? null,
     worktreeStatus: task.workspaceLease?.status ?? null,
     roundId: last?.roundId ?? null,
-    manualActionRequired: Boolean(task.runtime?.manualActionRequired),
-    runtimePhase: task.runtime?.phase ?? null,
+    manualActionRequired: Boolean(runtime?.manualActionRequired),
+    runtimePhase: runtime?.phase ?? null,
     sessionId: task.sessionId,
     dataDirectory,
     report,
@@ -148,7 +149,7 @@ export function taskDetailView(summary, extra = {}) {
  * Detail is a control/status response, not a history export, so optional
  * absent fields are omitted rather than filled with dozens of nulls.
  */
-export function normalizeTaskDetail(task, summary) {
+export function normalizeTaskDetail(task, summary, runtime = null) {
   // Keep the manager's bounded projection authoritative. Spreading the full
   // task record here would leak rounds, prompts, and results into the default
   // status response, bypassing the paginated history/result views.
@@ -172,13 +173,155 @@ export function normalizeTaskDetail(task, summary) {
       ...(summary.lastRound.effort ? {effort: summary.lastRound.effort} : {}),
     };
   }
-  if (task.runtime?.pid !== null && task.runtime?.pid !== undefined) {
+  if (runtime?.pid !== null && runtime?.pid !== undefined) {
     normalized.runtime = {
-      pid: task.runtime.pid,
-      manualActionRequired: Boolean(task.runtime.manualActionRequired),
+      pid: runtime.pid,
+      manualActionRequired: Boolean(runtime.manualActionRequired),
     };
   }
   return normalized;
+}
+
+const viewField = (type, {required = true, nullable = false} = {}) =>
+  Object.freeze({type, required, nullable});
+
+// Nested shapes and top-level field types. The desktop TypeScript types and
+// Rust structs are generated from this schema by
+// scripts/generate-task-contract.mjs, so field names and nullability are
+// declared once.
+const TASK_VIEW_TYPES = Object.freeze({
+  TaskUsage: Object.freeze({
+    available: viewField('boolean', {nullable: true}),
+    requests: viewField('integer'),
+    inputTokens: viewField('integer', {nullable: true}),
+    outputTokens: viewField('integer', {nullable: true}),
+    estimatedCostCny: viewField('number', {nullable: true}),
+    costComplete: viewField('boolean'),
+    warnings: viewField('string[]'),
+  }),
+  TaskDetailUsage: Object.freeze({
+    available: viewField('boolean', {nullable: true}),
+    requests: viewField('integer', {nullable: true}),
+    inputTokens: viewField('integer', {nullable: true}),
+    outputTokens: viewField('integer', {nullable: true}),
+    estimatedCostCny: viewField('number', {nullable: true}),
+    costComplete: viewField('boolean', {nullable: true}),
+    limitState: viewField('string', {nullable: true}),
+    warnings: viewField('string[]'),
+  }),
+  UsageRound: Object.freeze({
+    number: viewField('integer'),
+    requests: viewField('integer'),
+    inputTokens: viewField('integer'),
+    outputTokens: viewField('integer'),
+  }),
+  TaskRound: Object.freeze({
+    number: viewField('integer'),
+    roundId: viewField('string', {nullable: true}),
+    startedAt: viewField('string', {nullable: true}),
+    finishedAt: viewField('string', {nullable: true}),
+    maxTokens: viewField('integer', {nullable: true}),
+    effort: viewField('string', {nullable: true}),
+  }),
+  TaskRuntime: Object.freeze({
+    pid: viewField('integer', {nullable: true}),
+    manualActionRequired: viewField('boolean', {nullable: true}),
+  }),
+});
+
+const TASK_LIST_SCHEMA = Object.freeze({
+  id: viewField('string'),
+  status: viewField('string'),
+  statusLabel: viewField('string', {nullable: true}),
+  roundCount: viewField('integer'),
+  live: viewField('boolean'),
+  workspace: viewField('string'),
+  workspaceMode: viewField('string', {nullable: true}),
+  workspaceLabel: viewField('string', {nullable: true}),
+  maxTokens: viewField('integer', {nullable: true}),
+  accepted: viewField('boolean'),
+  cleanupAuthorized: viewField('boolean', {nullable: true}),
+  provider: viewField('string', {nullable: true}),
+  model: viewField('string', {nullable: true}),
+  error: viewField('string', {nullable: true}),
+  runtimeHealth: viewField('string', {nullable: true}),
+  createdAt: viewField('string', {nullable: true}),
+  updatedAt: viewField('string', {nullable: true}),
+  usage: viewField('TaskUsage', {nullable: true}),
+  summary: viewField('string'),
+  summaryTruncated: viewField('boolean', {required: false}),
+  errorTruncated: viewField('boolean', {required: false}),
+  effort: viewField('string', {required: false}),
+  lastRound: viewField('integer', {required: false}),
+  kind: viewField('string', {required: false}),
+  batchId: viewField('string', {required: false, nullable: true}),
+  shardId: viewField('string', {required: false, nullable: true}),
+});
+
+const TASK_DETAIL_SCHEMA = Object.freeze({
+  id: viewField('string'),
+  status: viewField('string'),
+  statusLabel: viewField('string', {nullable: true}),
+  roundCount: viewField('integer'),
+  live: viewField('boolean'),
+  workspace: viewField('string'),
+  workspaceMode: viewField('string', {nullable: true}),
+  workspaceLabel: viewField('string', {nullable: true}),
+  maxTokens: viewField('integer', {nullable: true}),
+  accepted: viewField('boolean'),
+  cleanupAuthorized: viewField('boolean', {nullable: true}),
+  provider: viewField('string', {nullable: true}),
+  model: viewField('string', {nullable: true}),
+  error: viewField('string', {nullable: true}),
+  runtimeHealth: viewField('string', {nullable: true}),
+  createdAt: viewField('string', {nullable: true}),
+  updatedAt: viewField('string', {nullable: true}),
+  usage: viewField('TaskDetailUsage', {nullable: true}),
+  branch: viewField('string', {nullable: true}),
+  baseCommit: viewField('string', {nullable: true}),
+  worktreeStatus: viewField('string', {nullable: true}),
+  roundId: viewField('string', {nullable: true}),
+  manualActionRequired: viewField('boolean', {nullable: true}),
+  runtimePhase: viewField('string', {nullable: true}),
+  dataDirectory: viewField('string', {nullable: true}),
+  report: viewField('string', {nullable: true}),
+  canRework: viewField('boolean', {nullable: true}),
+  reworkBlockedReason: viewField('string', {nullable: true}),
+  lastEvent: viewField('event', {nullable: true}),
+  eventCount: viewField('integer', {nullable: true}),
+  runtimeReady: viewField('boolean', {nullable: true}),
+  acceptedAt: viewField('string', {nullable: true}),
+  resultPreview: viewField('string', {nullable: true}),
+  resultPreviewChars: viewField('integer', {nullable: true}),
+  resultTotalChars: viewField('integer', {nullable: true}),
+  resultPreviewComplete: viewField('boolean', {nullable: true}),
+  resultPreviewTruncated: viewField('boolean', {nullable: true}),
+  resultFinishReason: viewField('string', {nullable: true}),
+  lastRound: viewField('TaskRound', {nullable: true}),
+  usageRounds: viewField('UsageRound[]'),
+  sourceWorkspace: viewField('string', {required: false}),
+  sessionId: viewField('string', {required: false}),
+  runtime: viewField('TaskRuntime', {required: false}),
+  summaryTruncated: viewField('boolean', {required: false}),
+  errorTruncated: viewField('boolean', {required: false}),
+  effort: viewField('string', {required: false}),
+  kind: viewField('string', {required: false}),
+  batchId: viewField('string', {required: false, nullable: true}),
+  shardId: viewField('string', {required: false, nullable: true}),
+});
+
+/** Field schema shared by the contract fixture, TypeScript, and Rust generators. */
+export const TASK_VIEW_SCHEMA = Object.freeze({
+  types: TASK_VIEW_TYPES,
+  list: TASK_LIST_SCHEMA,
+  detail: TASK_DETAIL_SCHEMA,
+});
+
+function contractShape(fields) {
+  return Object.freeze({
+    required: Object.freeze(Object.keys(fields).filter(name => fields[name].required)),
+    optional: Object.freeze(Object.keys(fields).filter(name => !fields[name].required)),
+  });
 }
 
 /**
@@ -189,93 +332,8 @@ export function normalizeTaskDetail(task, summary) {
  * keep JS, Rust, and Vue from drifting apart.
  */
 export const TASK_VIEW_CONTRACT = Object.freeze({
-  list: Object.freeze({
-    required: Object.freeze([
-      'id',
-      'status',
-      'statusLabel',
-      'roundCount',
-      'live',
-      'workspace',
-      'workspaceMode',
-      'workspaceLabel',
-      'maxTokens',
-      'accepted',
-      'cleanupAuthorized',
-      'provider',
-      'model',
-      'error',
-      'runtimeHealth',
-      'createdAt',
-      'updatedAt',
-      'usage',
-      'summary',
-    ]),
-    optional: Object.freeze([
-      'summaryTruncated',
-      'errorTruncated',
-      'effort',
-      'lastRound',
-      'kind',
-      'batchId',
-      'shardId',
-    ]),
-  }),
-  detail: Object.freeze({
-    required: Object.freeze([
-      'id',
-      'status',
-      'statusLabel',
-      'roundCount',
-      'live',
-      'workspace',
-      'workspaceMode',
-      'workspaceLabel',
-      'maxTokens',
-      'accepted',
-      'cleanupAuthorized',
-      'provider',
-      'model',
-      'error',
-      'runtimeHealth',
-      'createdAt',
-      'updatedAt',
-      'usage',
-      'branch',
-      'baseCommit',
-      'worktreeStatus',
-      'roundId',
-      'manualActionRequired',
-      'runtimePhase',
-      'dataDirectory',
-      'report',
-      'canRework',
-      'reworkBlockedReason',
-      'lastEvent',
-      'eventCount',
-      'runtimeReady',
-      'acceptedAt',
-      'resultPreview',
-      'resultPreviewChars',
-      'resultTotalChars',
-      'resultPreviewComplete',
-      'resultPreviewTruncated',
-      'resultFinishReason',
-      'lastRound',
-      'usageRounds',
-    ]),
-    optional: Object.freeze([
-      'sourceWorkspace',
-      'sessionId',
-      'runtime',
-      'summaryTruncated',
-      'errorTruncated',
-      'effort',
-      'kind',
-      'batchId',
-      'shardId',
-    ]),
-  }),
+  list: contractShape(TASK_LIST_SCHEMA),
+  detail: contractShape(TASK_DETAIL_SCHEMA),
 });
 
 export const TASK_LIST_FIELDS = Object.freeze([

@@ -12,12 +12,12 @@ Merge [`codex-config.toml`](codex-config.toml) into `~/.codex/config.toml`:
 [mcp_servers.waxwing]
 command = "waxwing-mcp"
 startup_timeout_sec = 20
-tool_timeout_sec = 45
+tool_timeout_sec = 330
 ```
 
 Restart Codex and look for the `waxwing` server. Public tools use the
-`waxwing_*` prefix. The `ds_*` catalogue remains available as a `0.1.x`
-compatibility alias.
+`waxwing_*` prefix. The `ds_*` catalogue is a deprecated `0.1` compatibility
+alias retained through `0.3.x` and removed in `0.4.0`.
 
 For a fan-out across several read-only sources, call
 `waxwing_research_start`, block once with `waxwing_research_wait`, and then use

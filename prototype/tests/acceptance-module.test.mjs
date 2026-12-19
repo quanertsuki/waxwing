@@ -228,11 +228,11 @@ test('a failed acceptance save restores the previous report', () => {
   try {
     const file = context.service.reportPath(ID);
     fs.writeFileSync(file, 'previous report\n');
-    assert.throws(() => context.service.acceptAndSave(
+    assert.throws(() => context.service.acceptAndCommit(
       {...context.task, status: 'awaiting_review'},
       {
         evidence: 'checked',
-        save: () => { throw new Error('disk full'); },
+        commit: () => { throw new Error('disk full'); },
       },
     ), /disk full/);
     assert.equal(fs.readFileSync(file, 'utf8'), 'previous report\n');
@@ -282,24 +282,27 @@ test('a deletion whose index cleanup fails reports the pending index entry', () 
   }
 });
 
-test('accept, export, and delete sequence report persistence through save adapters', () => {
+test('accept, export, and delete sequence report persistence through commit adapters', () => {
   const context = fixture();
   try {
     const saved = [];
-    const accepted = context.service.acceptAndSave(
+    const events = [];
+    const accepted = context.service.acceptAndCommit(
       {...context.task, status: 'awaiting_review'},
-      {evidence: 'saved evidence', save: task => {
+      {evidence: 'saved evidence', commit: (task, payloads = []) => {
         saved.push(task);
+        events.push(...payloads);
         return task;
       }},
     );
     assert.equal(accepted.acceptance.evidence, 'saved evidence');
     assert.equal(accepted.reportHash, sha256(fs.readFileSync(context.service.reportPath(ID), 'utf8')));
     assert.equal(saved.length, 1);
+    assert.deepEqual(events, [{kind: 'accepted', evidence: 'saved evidence'}]);
 
-    const exported = context.service.exportAndSave(
+    const exported = context.service.exportAndCommit(
       {...accepted, status: 'closed'},
-      {save: task => saved.push(task)},
+      {commit: task => saved.push(task)},
     );
     assert.equal(exported.file, context.service.reportPath(ID));
     assert.equal(exported.hash, saved.at(-1).reportHash);
@@ -318,12 +321,12 @@ test('accept, export, and delete sequence report persistence through save adapte
     assert.equal(fs.existsSync(context.scratch), false);
 
     assert.throws(
-      () => context.service.acceptAndSave(context.task, {evidence: 'x'}),
-      /save dependency/,
+      () => context.service.acceptAndCommit(context.task, {evidence: 'x'}),
+      /commit dependency/,
     );
     assert.throws(
-      () => context.service.exportAndSave(context.task, {}),
-      /save dependency/,
+      () => context.service.exportAndCommit(context.task, {}),
+      /commit dependency/,
     );
   } finally {
     closeFixture(context);

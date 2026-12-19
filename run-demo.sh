@@ -1,4 +1,4 @@
 #!/usr/bin/env sh
 set -eu
 cd "$(dirname "$0")"
-exec node prototype/cli.mjs demo
+exec node bin/waxwing.mjs demo

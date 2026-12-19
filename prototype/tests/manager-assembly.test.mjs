@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createManager} from '../manager.mjs';
+import {createManager} from '../../src/manager.mjs';
+import * as app from '../../src/app.mjs';
 import {createRuntimeContext, PROTOTYPE_DIR, runtimeContext} from '../../src/config/context.mjs';
 import {createFakeWorker} from './fake-worker.mjs';
 import {TEST_LOCAL_CONFIG, TEST_PROVIDERS} from './isolate.mjs';
@@ -133,4 +134,53 @@ test('an injected clock, filesystem, and git implementation are the ones used', 
 test('the default context configuration is frozen and imports do not resolve it eagerly', () => {
   assert.ok(Object.isFrozen(runtimeContext().config));
   assert.ok(Object.isFrozen(runtimeContext()));
+});
+
+test('the public app entry re-exports the composition root and deepened modules', async () => {
+  const expected = [
+    'ResearchBatchService',
+    'ExecutionPolicy',
+    'Runtime',
+    'RuntimeSettlement',
+    'TaskCommandModule',
+    'TaskLifecycle',
+    'TaskRework',
+    'TaskTransaction',
+    'UsageModule',
+    'WorkspaceLeaseManager',
+    'aggregateBatchStatus',
+    'blockReason',
+    'completeLimits',
+    'countByShardStatus',
+    'createManager',
+    'decideRework',
+    'effectiveLimits',
+    'evaluateLimits',
+    'isActiveBatch',
+    'isTerminalBatch',
+    'mergeLimits',
+    'normalizeTaskDetail',
+    'overrideEvent',
+    'parseOverride',
+    'roundTimeouts',
+    'shardTransition',
+    'statusLabel',
+    'taskListView',
+    'taskPageView',
+    'taskSummaryView',
+    'unavailableUsageSnapshot',
+    'validateLimits',
+    'workspaceLabel',
+  ].sort();
+  assert.deepEqual(Object.keys(app).sort(), expected);
+  for (const name of expected) assert.equal(typeof app[name], 'function', name);
+  assert.equal(app.createManager, createManager);
+
+  const context = isolatedContext('public-app');
+  const manager = app.createManager({context, forkWorker: fakeFork});
+  try {
+    assert.deepEqual(await manager.action('list'), []);
+  } finally {
+    await manager.shutdown();
+  }
 });

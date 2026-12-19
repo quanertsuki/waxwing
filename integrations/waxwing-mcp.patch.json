@@ -9,7 +9,7 @@
           "transport": "stdio",
           "command": "waxwing-mcp",
           "args": [],
-          "toolCallTimeoutMs": 45000,
+          "toolCallTimeoutMs": 330000,
           "failOnStartupError": true
         }
       }

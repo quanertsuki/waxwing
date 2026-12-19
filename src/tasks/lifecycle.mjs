@@ -1,3 +1,5 @@
+import {conflictError} from '../operations/errors.mjs';
+
 const ALLOWED = {
   run: ['created', 'awaiting_review', 'failed', 'cancelled'],
   finish: ['running'],
@@ -46,7 +48,7 @@ export class TaskLifecycle {
    */
   static assert(task, action) {
     if (!TaskLifecycle.can(task, action)) {
-      throw new Error(`Cannot ${action} task in ${task?.status ?? 'unknown'}`);
+      throw conflictError(`Cannot ${action} task in ${task?.status ?? 'unknown'}`);
     }
     return task;
   }
@@ -61,7 +63,7 @@ export class TaskLifecycle {
       throw new Error(`Unsupported stop action: ${action}`);
     }
     if (task?.status === 'running' || TaskLifecycle.can(task, action)) return task;
-    throw new Error(`Cannot ${action} task in ${task?.status ?? 'unknown'}`);
+    throw conflictError(`Cannot ${action} task in ${task?.status ?? 'unknown'}`);
   }
 
   static transition(task, action) {

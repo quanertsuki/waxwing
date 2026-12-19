@@ -5,8 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {runtimeContext} from '../config/context.mjs';
 import {ensureDataDirs} from '../config/data-root.mjs';
+import {clientTimeoutMs} from '../operations/catalogue.mjs';
+
+const SERVER_SCRIPT = fileURLToPath(new URL('../server.mjs', import.meta.url));
 
 /** Environment passed to spawned agents: caches and telemetry stay local. */
 export function cleanEnvironment(temp) {
@@ -24,11 +28,7 @@ export function readToken(context = runtimeContext()) {
 
 export async function request(action, args = {}, options = {}) {
   const context = options.context ?? runtimeContext();
-  const waitSeconds = ['wait', 'research_wait'].includes(action) &&
-    Number.isSafeInteger(args.timeoutSeconds) ? args.timeoutSeconds : 30;
-  const timeoutMs = options.timeoutMs ?? (['wait', 'research_wait'].includes(action)
-    ? Math.min((waitSeconds + 15) * 1000, 2_147_483_647)
-    : 45000);
+  const timeoutMs = options.timeoutMs ?? clientTimeoutMs(action, args);
   const r = await fetch(`http://127.0.0.1:${context.port}/api`, {
     method: 'POST', headers: {'content-type': 'application/json', authorization: `Bearer ${readToken(context)}`},
     body: JSON.stringify({action, args}), signal: AbortSignal.timeout(timeoutMs),
@@ -64,7 +64,7 @@ export async function ensureServer(context = runtimeContext()) {
     if (error.message === 'Wrong manager on selected port') throw error;
   }
   const log = fs.openSync(path.join(context.runtimeDir, 'server.log'), 'a');
-  const spawnedServer = spawn(context.node, [path.join(context.here, 'server.mjs')], {
+  const spawnedServer = spawn(context.node, [SERVER_SCRIPT], {
     cwd: context.here,
     env: cleanEnvironment(path.join(context.runtimeDir, 'tmp')),
     detached: true,

@@ -10,12 +10,18 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 // Isolation MUST be imported before manager.mjs/common.mjs.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext,canonicalPath,isDriveRoot,pathsOverlap,sameOrDescendantPath} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
+import {
+  canonicalPath,
+  isDriveRoot,
+  pathsOverlap,
+  sameOrDescendantPath,
+} from '../../src/paths/path-utils.mjs';
 const {root:ROOT,runsDir:RUNS}=runtimeContext();
 // Test-owned configuration: mutations affect only this manager instance.
 const config={...runtimeContext().config};
-import {budgetFileFor,readRoundBudget,writeRoundBudget} from '../budget.mjs';
+import {budgetFileFor,readRoundBudget,writeRoundBudget} from '../../src/tasks/budget.mjs';
 
 const samePath=(a,b)=>{const left=path.resolve(a),right=path.resolve(b);return process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;};
 if(samePath(ROOT,REAL_ROOT)) throw new Error(`reliability tests refused: live root ${ROOT}`);
@@ -42,7 +48,7 @@ function baseChild() {
   return child;
 }
 function finish(message,child) {
-  child.emit('message',{kind:'result',roundId:message.roundId,text:`budget=${message.maxTokens}`,finishReason:'completed'});
+  child.emit('message',{kind:'result',roundId:message.roundId,text:`budget=${message.round.maxTokens}`,finishReason:'completed'});
   child.emit('message',{kind:'released',roundId:message.roundId});
 }
 function onMessage(message,child) {
@@ -52,14 +58,14 @@ function onMessage(message,child) {
     return;
   }
   if(message.kind!=='run')return;
-  seen.push({id:message.task.id,sessionId:message.task.sessionId,maxTokens:message.maxTokens});
+  seen.push({id:message.task.id,sessionId:message.task.sessionId,maxTokens:message.round.maxTokens});
   // Only write budget file for DSH SDK providers (OpenAI providers don't use it)
-  if(message.budgetFile) {
-    writeRoundBudget(message.budgetFile,message.maxTokens);
+  if(message.round.budgetFile) {
+    writeRoundBudget(message.round.budgetFile,message.round.maxTokens);
   }
   child.emit('message',{kind:'ready',roundId:message.roundId,ownerMarker:message.ownerMarker});
   child.emit('message',{kind:'ack',roundId:message.roundId});
-  const prompt=message.prompt;
+  const prompt=message.round.prompt;
   if(prompt.includes('[exit-fail]')) {
     setImmediate(()=>{child.exitCode=1;child.emit('exit',1);});
     return;

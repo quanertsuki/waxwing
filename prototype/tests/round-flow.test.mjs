@@ -8,8 +8,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 // Isolation must load before manager/common so the data root is fixed.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const ROOT=runtimeContext().root;
 import {createFakeWorker} from './fake-worker.mjs';
 

@@ -218,7 +218,7 @@
 - 目标测试：`usage.test.mjs` 新增“同一任务 list/status/usage 视图的成本与限额一致”和“多来源定价选对来源”2 项；`usage-module.test.mjs` 改为新契约（指标替身无 limit 字段，限额由模块计算）并覆盖 view 复用快照、损坏覆盖回退、Service 委托；`rework-module.test.mjs` 的替身同步改为指标形状；旧直出路径的损坏限额用例改为验证回退后指标仍可用。
 - 完整测试：`334/334` 通过，47 个测试文件。
 - 发布树：`272` 个文件通过。
-- 遗留：`prototype/usage.mjs` 的转发入口每次调用新建一个 `UsageModule`，只在兼容期使用；按计划在 0.3.0 随兼容层一起删除。
+- 遗留：`prototype/usage.mjs` 的转发入口每次调用新建一个 `UsageModule`，只在兼容期使用；兼容层保留到 0.3.x，在 0.4.0 移除。
 
 #### #13 Research 依赖窄接口
 
@@ -274,7 +274,7 @@
 - 目标测试：新增 `manager-assembly.test.mjs` 3 项——同一进程内两个不同数据根的 manager 任务互不可见、文件互不写入；注入的时钟、文件系统、git 确实被使用（`createdAt` 等于固定时钟，`mkdirSync` 被调用，worktree 走注入实现）；默认上下文与配置被冻结。
 - 完整测试：`363/363` 通过，49 个测试文件。
 - 发布树：`292` 个文件通过；`package:smoke` 通过；Rust `cargo test --locked` 19/19。
-- 遗留：`src/usage/service.mjs` 仍导入 `prototype/usage.mjs`，随兼容层在 0.3.0 一起删除。`server.mjs`、`worker.mjs`、`manager.mjs` 仍在 `prototype/`（进程入口与组装处）；Worker 仍自行加载配置中的 providersDir/model，而不是从 manager 接收，跨上下文运行真实 Worker 时这一点仍需后续处理。
+- 遗留：`server.mjs`、`worker.mjs`、`manager.mjs` 已迁入 `src/`，`prototype/` 只保留标注到 0.4.0 的兼容转发入口；Worker 仍自行加载配置中的 providersDir/model，而不是从 manager 接收，跨上下文运行真实 Worker 时这一点仍需后续处理。
 
 ## 提交索引
 

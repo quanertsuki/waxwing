@@ -109,6 +109,7 @@ export function estimateTokens(value) {
 
 function overflow(message) {
   const error = new Error(message);
+  error.code = 'CONTEXT_OVERFLOW';
   error.finishReason = 'context_overflow';
   return error;
 }

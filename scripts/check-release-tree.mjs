@@ -2,6 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {packageFiles} from './package-files.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,21 +57,27 @@ export function discoverSourceModules(root = REPO_ROOT) {
     .sort();
 }
 
-/** Non-source files that the package or desktop build must always contain. */
-export const fixedRequired = [
-  'bin/waxwing.mjs',
-  'bin/waxwing-mcp.mjs',
-  'desktop/src-tauri/src/tasks.rs',
-  'desktop/src-tauri/src/transport.rs',
-  'desktop/src/assets/waxwing-mark.svg',
-  'prototype/manager.mjs',
-  'prototype/server.mjs',
-  'scripts/generate-task-contract.mjs',
-  'scripts/check-release-tree.mjs',
-  'src/app.mjs',
-];
+/** Files the desktop sources compile from; every Rust module is discovered. */
+export function discoverDesktopSources(root = REPO_ROOT) {
+  const files = [];
+  for (const directory of ['desktop/src', 'desktop/src-tauri/src']) {
+    const absolute = path.join(root, directory);
+    if (!existsSync(absolute)) continue;
+    files.push(...walk(absolute).map(file => `${directory}/${file}`));
+  }
+  return files.sort();
+}
 
-export const required = [...new Set([...fixedRequired, ...discoverSourceModules()])].sort();
+/** Every file the npm manifest publishes, derived from files, bin, and exports. */
+export function manifestRequired(root = REPO_ROOT) {
+  return packageFiles({root}).files;
+}
+
+export const required = [...new Set([
+  ...manifestRequired(),
+  ...discoverSourceModules(),
+  ...discoverDesktopSources(),
+])].sort();
 
 // The npm package ships the CLI and MCP tree without the desktop sources, so an
 // installed package is checked against the subset it publishes while a Git

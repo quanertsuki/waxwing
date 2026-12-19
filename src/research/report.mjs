@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomicWriteText, sha256} from '../storage/durable-file.mjs';
+import {atomicWriteText, beginReplace, sha256} from '../storage/durable-file.mjs';
 import {DEFAULT_PAGE_LIMIT, pageOf, safeOffset, safePageLimit} from '../view/page.mjs';
 
 /**
- * Build and atomically write the aggregate research report. Reads are
- * best-effort: a damaged shard file is reported inside the document instead of
- * making the whole collection fail.
+ * Build the aggregate research report. `begin` opens one replace transaction
+ * so the repository can save the report and the batch carrying its hash as a
+ * single commit; `collect` is the standalone write-and-commit helper. Reads
+ * are best-effort: a damaged shard file is reported inside the document
+ * instead of making the whole collection fail.
  */
 export class ResearchReport {
   constructor({reportsDir, repository, files = fs, digestText = sha256}) {
@@ -82,12 +84,32 @@ export class ResearchReport {
     return atomicWriteText(file, content, {files: this.files});
   }
 
-  collect(batch, options = {}) {
+  /** Prepare an atomic report replacement; the caller must commit or roll back. */
+  begin(batch) {
     const content = this.content(batch);
-    const hash = this.digestText(content);
-    const file = this.write(batch, content);
+    this.files.mkdirSync(this.reportsDir, {recursive: true});
+    const report = beginReplace(this.file(batch.id), content, {
+      files: this.files,
+      digest: this.digestText,
+    });
+    return {...report, page: (options = {}) => this.page(content, options)};
+  }
+
+  page(content, options = {}) {
     const offset = options.offset === undefined ? 0 : safeOffset(options.offset);
     const limit = options.limit === undefined ? DEFAULT_PAGE_LIMIT : safePageLimit(options.limit);
-    return {file, reportHash: hash, page: pageOf(content, offset, limit)};
+    return pageOf(content, offset, limit);
+  }
+
+  collect(batch, options = {}) {
+    const content = this.content(batch);
+    const page = this.page(content, options);
+    this.files.mkdirSync(this.reportsDir, {recursive: true});
+    const report = beginReplace(this.file(batch.id), content, {
+      files: this.files,
+      digest: this.digestText,
+    });
+    report.commit();
+    return {file: report.file, reportHash: report.hash, page};
   }
 }

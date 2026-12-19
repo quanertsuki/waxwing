@@ -8,9 +8,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createFakeWorker} from './fake-worker.mjs';
 import {REAL_ROOT, TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
-import {conversationFileFor} from '../../src/providers/conversation.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
+import {conversationFileFor, readConversation, saveConversation} from '../../src/providers/conversation.mjs';
 
 const ROOT = runtimeContext().root;
 const config = {...runtimeContext().config};
@@ -32,7 +32,7 @@ function forkWorker() {
     pid: 5100,
     onRun: ({message, reply}) => {
       const roundId = message.roundId;
-      const file = message.conversationFile ?? null;
+      const file = message.round.conversationFile ?? null;
       runs.push({
         taskId: message.task.id,
         provider: message.task.provider?.name,
@@ -41,14 +41,23 @@ function forkWorker() {
       });
       reply.ready({roundId, ownerMarker: message.ownerMarker});
       reply.ack(roundId);
-      // Stand in for the adapter: it writes the round to the file before the
-      // terminal message, failed rounds included.
+      // Stand in for the adapter using the real conversation file format.
       if (file) {
         fs.mkdirSync(path.dirname(file), {recursive: true});
-        fs.appendFileSync(file, `${JSON.stringify({provider: message.task.provider?.name, prompt: message.prompt})}\n`);
+        const stored = readConversation(file);
+        saveConversation(file, [...stored.rounds, {
+          roundId,
+          provider: message.task.provider?.name ?? 'test-provider',
+          model: 'test-model',
+          finishReason: message.round.prompt.includes('[fail]') ? 'error' : 'completed',
+          messages: [
+            {role: 'user', content: message.round.prompt},
+            {role: 'assistant', content: 'done'},
+          ],
+        }]);
       }
       setImmediate(() => {
-        if (message.prompt.includes('[fail]')) reply.error(roundId, {error: 'provider failed'});
+        if (message.round.prompt.includes('[fail]')) reply.error(roundId, {error: 'provider failed'});
         else reply.result(roundId, {text: 'done'});
         reply.release(roundId);
       });
@@ -92,7 +101,19 @@ test('only a file-continuity provider receives the conversation file, and rework
   await settled(chat.id);
   assert.equal(runsFor(chat.id)[1].conversationFile, file);
   assert.equal(runsFor(chat.id)[1].existedAtDispatch, true, 'a rework continues the stored conversation');
-  assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 2);
+  const storedConversation = readConversation(file);
+  assert.equal(storedConversation.error, null);
+  assert.equal(storedConversation.rounds.length, 2);
+  assert.deepEqual(
+    storedConversation.rounds.map(round => round.messages[0].content.startsWith('work') || round.messages[0].content.startsWith('again')),
+    [true, true],
+  );
+  assert.ok(storedConversation.rounds[0].messages[0].content.startsWith('work\n'));
+  assert.ok(storedConversation.rounds[1].messages[0].content.startsWith('again\n'));
+  assert.deepEqual(
+    storedConversation.rounds.map(round => round.provider),
+    ['magpie', 'magpie'],
+  );
 
   const dsh = await create({provider: 'deepseek-flash'});
   await settled(dsh.id);
@@ -114,8 +135,9 @@ test('a first-round Provider fallback starts a fresh conversation', async () => 
     assert.equal(fallback.provider, 'magpie');
     assert.equal(fallback.conversationFile, failed.conversationFile);
     assert.equal(fallback.existedAtDispatch, false, 'the failed round on the other model is not continued');
-    const stored = fs.readFileSync(fallback.conversationFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(stored.map(entry => entry.provider), ['magpie']);
+    const fallbackStored = readConversation(fallback.conversationFile);
+    assert.equal(fallbackStored.error, null);
+    assert.deepEqual(fallbackStored.rounds.map(entry => entry.provider), ['magpie']);
 
     await manager.action('rework', {id: created.id, prompt: 'follow up'});
     await settled(created.id);

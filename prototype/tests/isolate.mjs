@@ -1,6 +1,6 @@
-// Shared test isolation. Import this BEFORE any module that reads common.mjs
-// (static imports evaluate in source order), so a direct `node --test` run of
-// one suite can never touch the live prototype-data root.
+// Shared test isolation. Import this BEFORE any module that reads runtime
+// context (static imports evaluate in source order), so a direct
+// `node --test` run of one suite can never touch the live data root.
 //
 // - Missing DSH_SUBAGENT_ROOT: allocate a dedicated scratch root under
 //   tests/.tmp, so the suite is self-contained on any drive.
@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {loadConfiguration} from '../config.mjs';
+import {loadConfiguration} from '../../src/config/load.mjs';
 import {pruneScratchRoots, scratchRoot} from './scratch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

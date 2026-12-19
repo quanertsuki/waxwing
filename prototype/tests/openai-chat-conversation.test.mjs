@@ -8,9 +8,9 @@ import http from 'node:http';
 import path from 'node:path';
 import {fork} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {OpenAIChatAdapter} from '../providers/openai-chat.mjs';
+import {OpenAIChatAdapter} from '../../src/providers/adapters/openai-chat.mjs';
 import {conversationFileFor, readConversation} from '../../src/providers/conversation.mjs';
-import {capabilitiesFor, validateProviderConfig} from '../providers/registry.mjs';
+import {capabilitiesFor, validateProviderConfig} from '../../src/providers/registry.mjs';
 import {createRoundId, runMessage} from '../../src/runtime/protocol.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +58,8 @@ function adapter(transport, extra = {}) {
 }
 
 const run = (instance, prompt, conversationFile, extra = {}) => instance.run({
-  prompt, tools, maxTokens: 64, conversationFile, roundId: createRoundId(),
+  round: {prompt, tools, maxTokens: 64, effort: null, budgetFile: null, conversationFile},
+  roundId: createRoundId(),
   onToolCall: () => ({content: 'notes say: use tabs'}), ...extra,
 });
 
@@ -178,7 +179,7 @@ test('the conversation survives a new Worker process', async t => {
     for (const prompt of ['first round', 'rework round']) {
       let worker;
       try {
-        worker = fork(path.join(HERE, '..', 'worker.mjs'), [], {stdio: ['ignore', 'ignore', 'ignore', 'ipc']});
+        worker = fork(path.join(HERE, '..', '..', 'src', 'worker.mjs'), [], {stdio: ['ignore', 'ignore', 'ignore', 'ipc']});
       } catch (error) {
         if (error.code === 'EPERM') { t.skip('process spawning is unavailable here'); return; }
         throw error;
@@ -197,8 +198,9 @@ test('the conversation survives a new Worker process', async t => {
           if (message.kind === 'released') resolve(outcome);
         });
         worker.once('exit', code => reject(new Error(`worker exited early (${code})`)));
-        worker.send(runMessage({roundId, task, prompt, maxTokens: 64, ownerMarker: 'owner',
-          conversationFile: file}));
+        worker.send(runMessage({roundId, task, ownerMarker: 'owner',
+          round: {prompt, maxTokens: 64, effort: null, tools: null, budgetFile: null,
+            conversationFile: file}}));
       });
       assert.equal(terminal.kind, 'result', terminal.error);
       worker.removeAllListeners('exit');

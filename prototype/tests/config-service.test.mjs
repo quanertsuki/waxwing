@@ -14,8 +14,8 @@ import {
 } from '../../src/config/service.mjs';
 import {managerPaths} from '../../src/config/paths.mjs';
 import {operationByName} from '../../src/operations/catalogue.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const config=runtimeContext().config;
 import {createFakeWorker} from './fake-worker.mjs';
 
@@ -198,21 +198,23 @@ test('the manager forwards settings to the Node validator and asks for a restart
 test('manager paths resolve from one configuration load for the launcher', () => {
   const dir = root();
   const prototype = path.join(dir, 'prototype');
+  const source = path.join(dir, 'src');
   fs.mkdirSync(prototype, {recursive: true});
+  fs.mkdirSync(source, {recursive: true});
   fs.writeFileSync(path.join(prototype, 'config.json'), JSON.stringify({
     root: '../data',
     port: 43219,
     defaultProvider: 'dsh-sdk',
   }));
-  fs.writeFileSync(path.join(prototype, 'server.mjs'), '');
+  fs.writeFileSync(path.join(source, 'server.mjs'), '');
   const resolved = managerPaths({
     here: prototype,
     env: {WAXWING_HOME: path.join(dir, 'data-root')},
   });
   assert.equal(resolved.dataRoot, path.join(dir, 'data-root'));
   assert.equal(resolved.tokenFile, path.join(dir, 'data-root', 'runtime', 'server-token'));
-  assert.equal(resolved.managerScript, path.join(prototype, 'server.mjs'));
-  assert.equal(resolved.managerDir, prototype);
+  assert.equal(resolved.managerScript, path.join(source, 'server.mjs'));
+  assert.equal(resolved.managerDir, source);
   assert.equal(resolved.managerUrl, 'http://127.0.0.1:43219/api');
   assert.equal(resolved.port, 43219);
   assert.equal(resolved.localConfigPath, path.join(dir, 'data-root', 'config.local.json'));
@@ -239,9 +241,11 @@ test('the manager paths fixture declares the launcher contract', () => {
     new URL('./fixtures/manager-paths.json', import.meta.url), 'utf8'));
   const dir = root();
   const prototype = path.join(dir, 'prototype');
+  const source = path.join(dir, 'src');
   fs.mkdirSync(prototype, {recursive: true});
+  fs.mkdirSync(source, {recursive: true});
   fs.writeFileSync(path.join(prototype, 'config.json'), '{}');
-  fs.writeFileSync(path.join(prototype, 'server.mjs'), '');
+  fs.writeFileSync(path.join(source, 'server.mjs'), '');
   const resolved = managerPaths({here: prototype, env: {WAXWING_HOME: path.join(dir, 'home')}});
   assert.deepEqual(Object.keys(resolved).sort(), Object.keys(fixture).sort());
   for (const key of Object.keys(fixture)) {

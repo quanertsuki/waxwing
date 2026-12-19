@@ -5,10 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import './isolate.mjs';
-import {createGateway} from '../server.mjs';
-import {catalogue} from '../mcp.mjs';
+import {createGateway} from '../../src/server.mjs';
+import {catalogue} from '../../src/adapters/mcp.mjs';
+import {TaskLifecycle} from '../../src/tasks/lifecycle.mjs';
 import {
   OperationError,
+  clientTimeoutMs,
   operationByName,
   parseCliOperation,
   validateOperation,
@@ -40,9 +42,9 @@ test('the gateway maps auth, host, origin, size, unknown operation, and task/sta
       if (name === 'list') return [];
       if (name === 'status') {
         if (args.id === ID) return {id: ID, status: 'running'};
-        throw new Error('Unknown task');
+        throw new OperationError('Unknown task', {code: 'NOT_FOUND', status: 404});
       }
-      if (name === 'accept') throw new Error('Cannot accept task in running');
+      if (name === 'accept') throw new OperationError('Cannot accept task in running', {code: 'CONFLICT', status: 409});
       throw new Error(`Unhandled ${name}`);
     },
   };
@@ -117,6 +119,41 @@ function cliArgs(command, data) {
   return parseCliOperation(command, [JSON.stringify(data)]);
 }
 
+test('validateOperation returns a validated copy with defaults applied', () => {
+  const args = {id: ID};
+  assert.deepEqual(validateOperation('status', args), {
+    id: ID, view: 'summary', offset: 0, limit: 2000,
+  });
+  assert.deepEqual(args, {id: ID}, 'the caller object is not mutated');
+  assert.deepEqual(validateOperation('wait', {id: ID}), {id: ID, timeoutSeconds: 30});
+  assert.deepEqual(validateOperation('research_collect', {id: ID}), {
+    id: ID, offset: 0, limit: 2000,
+  });
+  assert.equal(validateOperation('create', {workspace: './w', prompt: 'work'}).workspaceMode, 'auto');
+  assert.equal(
+    validateOperation('create', {workspace: './w', prompt: 'work'}, {defaults: {workspaceMode: 'shared'}}).workspaceMode,
+    'shared',
+  );
+  assert.equal(
+    validateOperation('create', {workspace: './w', prompt: 'work', workspaceMode: 'worktree'}, {defaults: {workspaceMode: 'shared'}}).workspaceMode,
+    'worktree',
+  );
+  assert.throws(
+    () => validateOperation('create', {workspace: './w', prompt: 'work'}, {defaults: {workspaceMode: 'bad'}}),
+    /workspaceMode must be one of/,
+  );
+  assert.equal(validateOperation('rework', {id: ID, prompt: 'next', overrideLimits: true, overrideReason: 'ok'}).overrideLimits, true);
+});
+
+test('client timeout rules come from the operation catalogue', () => {
+  assert.equal(clientTimeoutMs('status', {id: ID}), 45000);
+  assert.equal(clientTimeoutMs('unknown', {}), 45000);
+  assert.equal(clientTimeoutMs('wait', {id: ID}), 45000);
+  assert.equal(clientTimeoutMs('wait', {id: ID, timeoutSeconds: 60}), 75000);
+  assert.equal(clientTimeoutMs('research_wait', {id: ID, timeoutSeconds: 300}), 315000);
+  assert.throws(() => clientTimeoutMs('wait', {id: ID, timeoutSeconds: 0}), /timeoutSeconds/);
+});
+
 test('CLI, MCP, and manager validation agree on valid and invalid requests', () => {
   const valid = [
     ['create', {workspace: './w', prompt: 'work'}],
@@ -142,6 +179,8 @@ test('CLI, MCP, and manager validation agree on valid and invalid requests', () 
     ['create', {workspace: './w', prompt: 'work', usageLimits: {enabled: 'yes'}}, /usageLimits\.enabled/],
     ['rework', {id: ID, prompt: 'next', overrideLimits: true}, /overrideLimits requires a nonempty overrideReason/],
     ['rework', {id: ID, prompt: 'next', overrideReason: 'x'.repeat(1001), overrideLimits: true}, /at most 1000/],
+    ['rework', {id: ID, prompt: 'next', overrideLimits: 'true'}, /overrideLimits must be a boolean/],
+    ['rework', {id: ID, prompt: 'next', overrideReason: 5}, /overrideReason must be a string/],
     ['status', {id: ID, view: 'full'}, /view must be one of/],
     ['status', {id: ID, offset: -1}, /offset/],
     ['status', {id: ID, limit: 4001}, /limit/],
@@ -201,4 +240,40 @@ test('the gateway rejects oversized bodies before parsing and keeps operation er
   });
   assert.equal(response.status, 418);
   assert.deepEqual(response.body, {error: 'boom', code: 'TEAPOT'});
+});
+
+test('the gateway classifies only typed OperationError failures and domain refusals carry their own code', async t => {
+  const gateway = createGateway({
+    manager: {
+      restore() {}, async shutdown() {},
+      async action(name) {
+        if (name === 'status') throw new Error('Unknown task');
+        TaskLifecycle.assert({status: 'running'}, 'accept');
+      },
+    },
+    port: 0,
+    token: 't',
+  });
+  await gateway.listen();
+  t.after(() => gateway.close());
+  const headers = {authorization: 'Bearer t'};
+  const plain = await rawRequest(gateway.port, {
+    body: JSON.stringify({action: 'status', args: {id: ID}}),
+    headers,
+  });
+  assert.equal(plain.status, 400);
+  assert.equal(plain.body.code, 'BAD_REQUEST');
+  assert.equal(plain.body.error, 'Unknown task');
+
+  const refusal = await rawRequest(gateway.port, {
+    body: JSON.stringify({action: 'accept', args: {id: ID, evidence: 'checked'}}),
+    headers,
+  });
+  assert.equal(refusal.status, 409);
+  assert.equal(refusal.body.code, 'CONFLICT');
+  assert.equal(refusal.body.error, 'Cannot accept task in running');
+  assert.throws(
+    () => TaskLifecycle.assert({status: 'running'}, 'accept'),
+    error => error instanceof OperationError && error.code === 'CONFLICT' && error.status === 409,
+  );
 });

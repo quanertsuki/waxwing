@@ -1,6 +1,6 @@
-// Compatibility entry point. The CLI implementation lives in
-// src/adapters/cli.mjs; this file keeps `node prototype/cli.mjs` and the
-// package's exports/bin paths working, and starts the CLI when invoked.
+// Deprecated 0.1 compatibility entry point. The CLI implementation lives in
+// src/adapters/cli.mjs; this file keeps `node prototype/cli.mjs` working until
+// it is removed in 0.4.0 and starts the CLI when invoked directly.
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 

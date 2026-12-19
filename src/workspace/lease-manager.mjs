@@ -10,8 +10,11 @@ import {
   worktreeIdentity,
 } from './git.mjs';
 import {pathsOverlap} from '../paths/path-utils.mjs';
+import {conflictError} from '../operations/errors.mjs';
+import {WORKSPACE_MODES, DEFAULT_WORKSPACE_MODE} from '../operations/catalogue.mjs';
+import {runtimeSnapshot} from '../runtime/snapshot.mjs';
 
-const MODES = new Set(['auto', 'worktree', 'shared']);
+const MODES = new Set(WORKSPACE_MODES);
 const DEFAULT_GIT = {
   createWorktree,
   gitDiff,
@@ -34,11 +37,17 @@ function codedError(code, message) {
  */
 export class WorkspaceLeaseManager {
   constructor(options = {}) {
-    this.defaultMode = options.defaultMode ?? 'auto';
+    this.defaultMode = options.defaultMode ?? DEFAULT_WORKSPACE_MODE;
     this.worktreeContainerName = options.worktreeContainerName
       ?? options.worktreeParentName
       ?? '.waxwing-worktrees';
     this.git = {...DEFAULT_GIT, ...(options.git ?? {})};
+    this.runtimeSnapshot = options.runtimeSnapshot
+      ?? (task => runtimeSnapshot(task?.runtime));
+  }
+
+  manualActionRequired(task) {
+    return this.runtimeSnapshot(task)?.manualActionRequired === true;
   }
 
   /**
@@ -49,7 +58,7 @@ export class WorkspaceLeaseManager {
   conflictFor(workspace, tasks = [], {excludeId = null, live = () => false} = {}) {
     for (const task of tasks) {
       if (!task || task.id === excludeId || typeof task.workspace !== 'string') continue;
-      const ownsRuntime = live(task.id) || task.runtime?.manualActionRequired === true;
+      const ownsRuntime = live(task.id) || this.manualActionRequired(task);
       if (task.status !== 'running' && task.status !== 'stopping' && !ownsRuntime) continue;
       if (pathsOverlap(workspace, task.workspace)) {
         return {...task, live: live(task.id)};
@@ -59,7 +68,7 @@ export class WorkspaceLeaseManager {
   }
 
   plan({workspace, mode = this.defaultMode, taskId}) {
-    if (!MODES.has(mode)) throw new Error('workspaceMode must be one of auto, worktree, shared');
+    if (!MODES.has(mode)) throw new Error(`workspaceMode must be one of ${WORKSPACE_MODES.join(', ')}`);
     const repository = this.git.inspectGitWorkspace(workspace);
     const requestedWorktree = mode === 'worktree';
     const shouldWorktree = requestedWorktree || (mode === 'auto' && repository.isGit);
@@ -133,8 +142,7 @@ export class WorkspaceLeaseManager {
     const conflict = conflictFor(plan.executionWorkspace)
       ?? (plan.mode === 'worktree' ? conflictFor(plan.sourceWorkspace) : null);
     if (conflict) {
-      const error = new Error(`Workspace is occupied by task ${conflict.id} (${conflict.status}${conflict.live ? ', runtime not exited' : ''}); close it before creating a new task`);
-      error.code = 'WORKSPACE_OCCUPIED';
+      const error = conflictError(`Workspace is occupied by task ${conflict.id} (${conflict.status}${conflict.live ? ', runtime not exited' : ''}); close it before creating a new task`, 'WORKSPACE_OCCUPIED');
       error.conflict = conflict;
       throw error;
     }
@@ -214,12 +222,12 @@ export class WorkspaceLeaseManager {
    * worktree is always retained with its branch for manual review.
    */
   release({task, live = false}) {
-    if (task?.status !== 'closed') throw new Error('Close the task before cleaning its worktree');
-    if (live) throw new Error('Runtime exit is not confirmed; worktree retained');
-    const manual = task.runtime?.manualActionRequired === true
+    if (task?.status !== 'closed') throw conflictError('Close the task before cleaning its worktree');
+    if (live) throw conflictError('Runtime exit is not confirmed; worktree retained');
+    const manual = this.manualActionRequired(task)
       || task.workspaceLease?.status === 'locked-unverified';
     if (manual) {
-      throw new Error('Runtime identity is unverified; resolve the residual process manually before cleaning the worktree');
+      throw conflictError('Runtime identity is unverified; resolve the residual process manually before cleaning the worktree');
     }
     return this.cleanup(task.workspaceLease);
   }

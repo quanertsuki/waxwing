@@ -1,7 +1,7 @@
 // MCP catalogue and argument validation for numeric output budgets.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {handle,catalogue} from '../mcp.mjs';
+import {handle,catalogue} from '../../src/adapters/mcp.mjs';
 
 const call=(name,args)=>handle({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
 const tool=name=>catalogue.find(entry=>entry.name===name);
@@ -13,7 +13,7 @@ test('waxwing_create and waxwing_rework declare maxTokens as an integer with min
     assert.equal(tool(name).inputSchema.additionalProperties,false);
   }
   assert.equal(tool('waxwing_status').inputSchema.properties.maxTokens,undefined);
-  assert.ok(tool('ds_create'),'legacy ds_* alias remains available in 0.1.x');
+  assert.ok(tool('ds_create'),'legacy ds_* alias remains available through 0.3.x');
 });
 test('ds_create and ds_rework declare effort as high|max',()=>{
   for(const name of ['ds_create','ds_rework']) {
@@ -59,7 +59,7 @@ test('research tools expose batch fan-out, status, collection, and cancellation'
   assert.equal(tool('waxwing_research_status').annotations.readOnlyHint,true);
   assert.equal(tool('waxwing_research_wait').annotations.readOnlyHint,true);
   assert.equal(tool('waxwing_research_cancel').annotations.destructiveHint,true);
-  assert.ok(tool('ds_research_collect'),'legacy research alias remains available in 0.1.x');
+  assert.ok(tool('ds_research_collect'),'legacy research alias remains available through 0.3.x');
 });
 test('MCP leaves an omitted view to the manager summary default and forwards pagination',async()=>{
   const calls=[];

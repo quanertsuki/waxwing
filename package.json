@@ -27,8 +27,8 @@
   },
   "exports": {
     ".": "./src/app.mjs",
-    "./cli": "./bin/waxwing.mjs",
-    "./mcp": "./prototype/mcp.mjs",
+    "./cli": "./src/adapters/cli.mjs",
+    "./mcp": "./src/adapters/mcp.mjs",
     "./package.json": "./package.json"
   },
   "files": [
@@ -36,7 +36,6 @@
     "src/",
     "scripts/",
     "prototype/*.mjs",
-    "!prototype/Cancel-Smoke.mjs",
     "!prototype/README.md",
     "prototype/config.json",
     "prototype/config.example.json",
@@ -63,7 +62,7 @@
   },
   "scripts": {
     "start": "node bin/waxwing.mjs tui",
-    "server": "node prototype/server.mjs",
+    "server": "node src/server.mjs",
     "demo": "node bin/waxwing.mjs demo",
     "test": "node prototype/tests/run.mjs",
     "test:minitodo": "npm --prefix apps/minitodo test",

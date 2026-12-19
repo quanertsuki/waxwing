@@ -8,13 +8,14 @@ import {createFakeWorker} from './fake-worker.mjs';
 import {fileURLToPath} from 'node:url';
 // Isolation MUST be imported before common.mjs or manager.mjs.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {runtimeContext} from '../common.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const {root:ROOT,config}=runtimeContext();
-import {usageForList,usageForStatus,usageForTask,usageForView} from '../usage.mjs';
-import {createManager} from '../manager.mjs';
+import {usageForList,usageForStatus,usageForTask,usageForView} from '../../src/usage/legacy.mjs';
+import {createManager} from '../../src/manager.mjs';
 import {UsageModule} from '../../src/usage/module.mjs';
-import {parseStatusArgs} from '../cli.mjs';
-import {catalogue,handle} from '../mcp.mjs';
+import {parseStatusArgs} from '../../src/adapters/cli.mjs';
+import {catalogue,handle} from '../../src/adapters/mcp.mjs';
+import {stepStartEvent,usageEvent} from '../../src/providers/adapters/base.mjs';
 
 const samePath=(a,b)=>{const left=path.resolve(a),right=path.resolve(b);return process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;};
 if(samePath(ROOT,REAL_ROOT)) throw new Error(`usage tests refused: live root ${ROOT}`);
@@ -56,15 +57,13 @@ function envelope(time,type,data) {
     return {at:iso(time),kind:'event',notification:{method:'session.event',params:{sessionId:'session-usage-test',event:{type,time,data}}}};
 }
 function stepStart(time,turn=1,step=1) {
-    return envelope(time,'step/start',{turn,step});
+    const event=stepStartEvent({time,turn,step});
+    return envelope(time,event.type,event.data);
 }
 function assistant(time,{id=`response-${++idCounter}`,usage,turn=1,step=1,model='deepseek-flash',
-    provider='deepseek-official',text='SYNTHETIC_BODY_SENTINEL'}={}) {
-    const source={kind:'model',provider};
-    if(typeof model==='string'&&model)source.model=model;
-    const data={turn,step,message:{id,role:'assistant',content:[{type:'text',text}],source}};
-    if(usage!==undefined)data.usage=usage;
-    return envelope(time,'assistant/message',data);
+    provider='deepseek-official'}={}) {
+    const event=usageEvent({time,id,provider,model,turn,step,usage:usage??null});
+    return envelope(time,event.type,event.data);
 }
 const tokens=(inputTokens=0,cacheReadTokens=0,cacheWriteTokens=0,outputTokens=0)=>({inputTokens,cacheReadTokens,cacheWriteTokens,outputTokens,
     totalTokens:inputTokens+cacheReadTokens+cacheWriteTokens+outputTokens});

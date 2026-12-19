@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DshSdkAdapter} from './adapters/dsh-sdk.mjs';
 import {OpenAIChatAdapter} from './adapters/openai-chat.mjs';
+import {normalizeCapabilities} from './round-spec.mjs';
 
 const ADAPTER_TYPES = {
     'openai-chat': OpenAIChatAdapter,
@@ -15,6 +16,12 @@ const ADAPTER_TYPES = {
     // 'anthropic-native': AnthropicNativeAdapter,
     // 'openai-responses': OpenAIResponsesAdapter,
 };
+
+function providerConfigError(message, code = 'INVALID_PROVIDER_CONFIG') {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+}
 
 /** Built-in names that need no provider JSON file, mapped to their type. */
 const BUILTIN_PROVIDERS = new Map([
@@ -31,28 +38,33 @@ export const DEFAULT_PROVIDER_NAME = 'dsh-sdk';
  */
 export function validateProviderConfig(config) {
     if (!config || typeof config !== 'object') {
-        throw new Error('Provider config must be an object');
+        throw providerConfigError('Provider config must be an object');
     }
     if (!config.name || typeof config.name !== 'string') {
-        throw new Error('Provider config requires a name');
+        throw providerConfigError('Provider config requires a name');
     }
     if (!config.type || typeof config.type !== 'string') {
-        throw new Error(`Provider ${config.name}: type is required`);
+        throw providerConfigError(`Provider ${config.name}: type is required`);
     }
     if (!ADAPTER_TYPES[config.type]) {
-        throw new Error(`Provider ${config.name}: unknown type "${config.type}". Supported: ${Object.keys(ADAPTER_TYPES).join(', ')}`);
+        throw providerConfigError(`Provider ${config.name}: unknown type "${config.type}". Supported: ${Object.keys(ADAPTER_TYPES).join(', ')}`);
     }
     if (config.maxToolRequests !== undefined && config.maxToolRequests !== null) {
         if (!Number.isSafeInteger(config.maxToolRequests) || config.maxToolRequests < 0) {
-            throw new Error(`Provider ${config.name}: maxToolRequests must be a nonnegative safe integer`);
+            throw providerConfigError(`Provider ${config.name}: maxToolRequests must be a nonnegative safe integer`);
         }
     }
     if (config.contextWindow !== undefined && config.contextWindow !== null &&
         (!Number.isSafeInteger(config.contextWindow) || config.contextWindow <= 0)) {
-        throw new Error(`Provider ${config.name}: contextWindow must be a positive safe integer`);
+        throw providerConfigError(`Provider ${config.name}: contextWindow must be a positive safe integer`);
     }
     if (config.stream !== undefined && typeof config.stream !== 'boolean') {
-        throw new Error(`Provider ${config.name}: stream must be a boolean`);
+        throw providerConfigError(`Provider ${config.name}: stream must be a boolean`);
+    }
+    for (const key of ['supportsReasoning', 'supportsTools']) {
+        if (config[key] !== undefined && typeof config[key] !== 'boolean') {
+            throw providerConfigError(`Provider ${config.name}: ${key} must be a boolean`);
+        }
     }
     return config;
 }
@@ -89,7 +101,7 @@ export function loadProvider(providersDir, name) {
     const providers = loadProviders(providersDir);
     const config = providers.get(name);
     if (!config) {
-        throw new Error(`Provider "${name}" not found in ${providersDir}`);
+        throw providerConfigError(`Provider "${name}" not found in ${providersDir}`, 'PROVIDER_NOT_FOUND');
     }
     return config;
 }
@@ -105,13 +117,25 @@ export function resolveProvider(providersDir, name, {model} = {}) {
     return loadProvider(providersDir, name);
 }
 
+const capabilityCache = new WeakMap();
+
 /**
  * Capabilities declared by the adapter for this provider config. The manager
- * reads these instead of branching on a provider type name.
+ * reads these instead of branching on a provider type name. Each config
+ * object is validated and normalized once; the frozen result is reused.
  */
 export function capabilitiesFor(config) {
+    if (config && typeof config === 'object') {
+        const cached = capabilityCache.get(config);
+        if (cached) return cached;
+    }
     validateProviderConfig(config);
-    return ADAPTER_TYPES[config.type].capabilities(config);
+    const capabilities = normalizeCapabilities(
+        ADAPTER_TYPES[config.type].capabilities(config),
+        `Provider ${config.name}`,
+    );
+    capabilityCache.set(config, capabilities);
+    return capabilities;
 }
 
 /**

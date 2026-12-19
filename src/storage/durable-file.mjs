@@ -77,6 +77,11 @@ export function atomicWriteJson(file, value, {newline = false, ...options} = {})
   return atomicWriteText(file, `${JSON.stringify(value, null, 2)}${newline ? '\n' : ''}`, options);
 }
 
+/** Atomic JSON write with the owner-only mode manager state uses. */
+export function atomicJson(file, value) {
+  return atomicWriteJson(file, value, {mode: 0o600});
+}
+
 /**
  * Open a replace-with-backup transaction.
  *

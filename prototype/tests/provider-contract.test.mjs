@@ -7,19 +7,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {DshSdkAdapter} from '../providers/dsh-sdk.mjs';
-import {OpenAIChatAdapter} from '../providers/openai-chat.mjs';
+import {DshSdkAdapter} from '../../src/providers/adapters/dsh-sdk.mjs';
+import {OpenAIChatAdapter} from '../../src/providers/adapters/openai-chat.mjs';
 import {
   capabilitiesFor,
   prepareTask,
   resolveProvider,
   validateProviderConfig,
-} from '../providers/registry.mjs';
+} from '../../src/providers/registry.mjs';
+import {RoundSpecBuilder} from '../../src/providers/round-spec.mjs';
+import {RuntimeSettlement} from '../../src/runtime/settlement.mjs';
+import {EFFORTS} from '../../src/tasks/effort.mjs';
+import {TaskRework} from '../../src/tasks/rework.mjs';
 import {eventMessage, validateMessage} from '../../src/runtime/protocol.mjs';
 
 const ROUND = 'round-01234567-89ab-cdef-0123-456789abcdef';
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'waxwing-provider-'));
@@ -94,21 +96,33 @@ function scriptedTransport(responses) {
   };
 }
 
+function roundSpec(extra = {}) {
+  return {
+    prompt: 'work',
+    maxTokens: 128,
+    effort: null,
+    tools: null,
+    budgetFile: null,
+    conversationFile: null,
+    ...extra,
+  };
+}
+
 test('both adapters produce the same result shape and protocol-valid events', async () => {
   const dshDir = tempDir();
   const harness = fakeHarness({notifications: [{method: 'session.event', params: {event: {type: 'assistant/message'}}}]});
   const dsh = new DshSdkAdapter({name: 'dsh-sdk', type: 'dsh-sdk'}, {createHarness: async () => harness});
   const dshEvents = [];
   const dshResult = await dsh.run({
-    prompt: 'work',
-    maxTokens: 128,
+    round: roundSpec({budgetFile: path.join(dshDir, 'budget.json')}),
     task: taskFor(dshDir),
-    budgetFile: path.join(dshDir, 'budget.json'),
     onEvent: event => dshEvents.push(event),
   });
   assert.equal(dshResult.text, 'done');
   assert.equal(dshResult.finishReason, 'completed');
   assertProtocolEvents(dshEvents);
+  assert.equal(dshEvents[0].type, 'provider/usage');
+  assert.equal(dshEvents[0].data.usage, null);
 
   const {transport} = scriptedTransport([reply({content: 'done'})]);
   const openai = new OpenAIChatAdapter(
@@ -117,10 +131,7 @@ test('both adapters produce the same result shape and protocol-valid events', as
   );
   const openaiEvents = [];
   const openaiResult = await openai.run({
-    prompt: 'work',
-    history: [],
-    tools: [],
-    maxTokens: 128,
+    round: roundSpec({tools: []}),
     onEvent: event => openaiEvents.push(event),
   });
   assert.equal(openaiResult.text, 'done');
@@ -128,21 +139,152 @@ test('both adapters produce the same result shape and protocol-valid events', as
   assertProtocolEvents(openaiEvents);
 });
 
-test('capabilities replace provider-type branches', () => {
-  assert.deepEqual(capabilitiesFor({name: 'dsh', type: 'dsh-sdk'}), {
+test('capabilities drive round specs, rework, and fallback without provider-name branches', () => {
+  const processProvider = {name: 'custom-process', type: 'dsh-sdk', model: 'model-a'};
+  const plainChat = {name: 'custom-plain', type: 'openai-chat', model: 'model-b'};
+  const reasoningChat = {
+    name: 'custom-reasoning',
+    type: 'openai-chat',
+    model: 'model-c',
+    supportsReasoning: true,
+    supportsTools: true,
+  };
+  const dsh = capabilitiesFor(processProvider);
+  assert.deepEqual(dsh, {
     effort: false,
+    tools: false,
     sessionContinuity: 'process',
     budgetPatch: true,
   });
-  assert.equal(capabilitiesFor({name: 'chat', type: 'openai-chat', supportsReasoning: true}).effort, true);
-  assert.equal(capabilitiesFor({name: 'chat', type: 'openai-chat'}).effort, false);
-  assert.equal(capabilitiesFor({name: 'chat', type: 'openai-chat'}).budgetPatch, false);
+  assert.equal(Object.isFrozen(dsh), true);
+  assert.deepEqual(capabilitiesFor(plainChat), {
+    effort: false,
+    tools: false,
+    sessionContinuity: 'file',
+    budgetPatch: false,
+  });
+  assert.deepEqual(capabilitiesFor(reasoningChat), {
+    effort: true,
+    tools: true,
+    sessionContinuity: 'file',
+    budgetPatch: false,
+  });
 
-  const source = fs.readFileSync(path.join(HERE, '..', 'manager.mjs'), 'utf8');
-  assert.equal(/['"]dsh(?:-sdk)?['"]/i.test(source), false, 'the manager never names the DSH type');
-  assert.equal(/provider\.type\s*===/.test(source), false, 'the manager never branches on a type');
-  const worker = fs.readFileSync(path.join(HERE, '..', 'worker.mjs'), 'utf8');
-  assert.equal(/providerType/.test(worker), false, 'the worker never branches on a provider type');
+  const tools = [{name: 'read_file', input_schema: {type: 'object', properties: {}}}];
+  const builder = new RoundSpecBuilder({
+    capabilities: capabilitiesFor,
+    maxTokens: 256,
+    defaultEffort: 'high',
+    tools: () => tools,
+  });
+  const taskDirectory = path.join(tempDir(), 'runs', 'task-0123456789ab');
+  const processRound = builder.forTask(
+    {provider: processProvider, maxTokens: 512, effort: 'high'},
+    {prompt: 'work', taskDirectory},
+  );
+  assert.equal(Object.isFrozen(processRound), true);
+  assert.deepEqual({...processRound}, {
+    prompt: 'work',
+    maxTokens: 512,
+    effort: null,
+    tools: null,
+    budgetFile: path.join(taskDirectory, 'budget.json'),
+    conversationFile: null,
+  });
+  const chatRound = builder.forTask(
+    {provider: reasoningChat, maxTokens: 512, effort: 'max'},
+    {prompt: 'work', taskDirectory},
+  );
+  assert.deepEqual({...chatRound}, {
+    prompt: 'work',
+    maxTokens: 512,
+    effort: 'max',
+    tools,
+    budgetFile: null,
+    conversationFile: path.join(taskDirectory, 'conversation.jsonl'),
+  });
+
+  assert.deepEqual(EFFORTS, ['high', 'max']);
+  assert.throws(
+    () => builder.resolveEffort(processProvider, {requested: 'high'}),
+    error => error.code === 'EFFORT_NOT_SUPPORTED',
+  );
+  assert.throws(
+    () => builder.resolveEffort(reasoningChat, {requested: 'low'}),
+    error => error.code === 'INVALID_EFFORT',
+  );
+  assert.throws(
+    () => builder.resolveEffort(reasoningChat, {inherited: 'medium'}),
+    error => error.code === 'INVALID_EFFORT',
+  );
+
+  const task = {
+    id: 'task-0123456789ab',
+    status: 'awaiting_review',
+    sessionId: 'session-1',
+    workspace: taskDirectory,
+    rounds: [{number: 1, roundId: 'round-1', prompt: 'work', maxTokens: 512, effort: 'max'}],
+    maxTokens: 512,
+    effort: 'max',
+  };
+  const rework = (provider, facts) => new TaskRework({
+    usage: {reworkInputs: () => ({inputs: {}})},
+    rounds: builder,
+    maxRounds: 3,
+    runtimeFacts: () => facts,
+  });
+  assert.match(
+    rework(processProvider, {live: false}).baseRefusal({...task, provider: processProvider}),
+    /Original runtime is gone/,
+  );
+  assert.equal(
+    rework(reasoningChat, {live: false}).baseRefusal({...task, provider: reasoningChat}),
+    null,
+  );
+  assert.throws(
+    () => rework(processProvider, {live: true}).decide(
+      {...task, provider: processProvider},
+      {prompt: 'next', effort: 'max'},
+    ),
+    error => error.code === 'EFFORT_NOT_SUPPORTED',
+  );
+
+  const message = {
+    kind: 'error',
+    roundId: 'round-1',
+    error: 'primary failed',
+    finishReason: 'error',
+  };
+  const dshFallback = new RuntimeSettlement({
+    now: () => '2026-10-29T00:00:00.000Z',
+    rounds: builder,
+    fallbackProvider: name => ({name, type: 'dsh-sdk', model: 'fallback-model'}),
+  });
+  const toProcess = dshFallback.firstRoundFailure(
+    {...task, status: 'failed', provider: reasoningChat},
+    message,
+    'process-fallback',
+  );
+  assert.equal(toProcess.fallback.effort, null);
+  assert.equal(toProcess.task.provider.type, 'dsh-sdk');
+
+  const chatFallback = new RuntimeSettlement({
+    now: () => '2026-10-29T00:00:00.000Z',
+    rounds: builder,
+    fallbackProvider: name => ({
+      name,
+      type: 'openai-chat',
+      model: 'fallback-model',
+      supportsReasoning: true,
+    }),
+  });
+  const toChat = chatFallback.firstRoundFailure(
+    {...task, status: 'failed', provider: processProvider},
+    message,
+    'chat-fallback',
+  );
+  assert.equal(toChat.fallback.effort, 'max');
+  assert.equal(toChat.task.provider.type, 'openai-chat');
 });
 
 test('the DSH adapter keeps one harness across rounds and announces one start', async () => {
@@ -157,10 +299,8 @@ test('the DSH adapter keeps one harness across rounds and announces one start', 
   });
   let starts = 0;
   const run = () => adapter.run({
-    prompt: 'work',
-    maxTokens: 64,
+    round: roundSpec({maxTokens: 64, budgetFile: path.join(dir, 'budget.json')}),
     task: taskFor(dir),
-    budgetFile: path.join(dir, 'budget.json'),
     onStart: () => { starts += 1; },
   });
 
@@ -189,10 +329,10 @@ test('openai-chat runs its tool loop on the injected transport', async () => {
     {transport: scripted.transport},
   );
   const result = await adapter.run({
-    prompt: 'work',
-    history: [],
-    tools: [{name: 'read_file', input_schema: {type: 'object', properties: {}}}],
-    maxTokens: 16,
+    round: roundSpec({
+      tools: [{name: 'read_file', input_schema: {type: 'object', properties: {}}}],
+      maxTokens: 16,
+    }),
     onToolCall: async (name, args) => {
       calls.push({name, args});
       return {content: 'tool result'};
@@ -213,20 +353,27 @@ test('openai-chat reports upstream errors and interrupted streams through events
   );
   const failedEvents = [];
   await assert.rejects(
-    failed.run({prompt: 'work', history: [], tools: [], maxTokens: 16, onEvent: event => failedEvents.push(event)}),
-    /OpenAI API error 500: boom/,
+    failed.run({round: roundSpec({tools: [], maxTokens: 16}), onEvent: event => failedEvents.push(event)}),
+    error => {
+      assert.equal(error.code, 'PROVIDER_HTTP_ERROR');
+      assert.equal(error.status, 500);
+      return true;
+    },
   );
   assert.ok(failedEvents.some(event => event.type === 'provider/request-failed'));
 
+  const interruptedError = Object.assign(new Error('Invalid streaming response: socket closed'), {
+    code: 'ECONNRESET',
+  });
   const interrupted = new OpenAIChatAdapter(
     {name: 'test', type: 'openai-chat', baseUrl: 'https://example.invalid/v1', apiKey: 'key', model: 'test-model'},
-    {transport: scriptedTransport([new Error('Invalid streaming response: socket closed')]).transport},
+    {transport: scriptedTransport([interruptedError]).transport},
   );
   const interruptedEvents = [];
   await assert.rejects(
-    interrupted.run({prompt: 'work', history: [], tools: [], maxTokens: 16,
+    interrupted.run({round: roundSpec({tools: [], maxTokens: 16}),
       onEvent: event => interruptedEvents.push(event)}),
-    /socket closed/,
+    error => error.code === 'ECONNRESET',
   );
   assert.ok(interruptedEvents.some(event => event.type === 'provider/request-failed'));
 });
@@ -234,8 +381,14 @@ test('openai-chat reports upstream errors and interrupted streams through events
 test('the registry resolves built-in providers before provider files', () => {
   assert.deepEqual(resolveProvider('unused-dir', 'dsh', {model: 'm'}), {name: 'dsh-sdk', type: 'dsh-sdk', model: 'm'});
   assert.deepEqual(resolveProvider('unused-dir', 'dsh-sdk', {model: 'm'}), {name: 'dsh-sdk', type: 'dsh-sdk', model: 'm'});
-  assert.throws(() => resolveProvider('unused-dir', 'missing'), /not found/);
-  assert.throws(() => validateProviderConfig({name: 'x', type: 'unknown'}), /unknown type/);
+  assert.throws(
+    () => resolveProvider('unused-dir', 'missing'),
+    error => error.code === 'PROVIDER_NOT_FOUND',
+  );
+  assert.throws(
+    () => validateProviderConfig({name: 'x', type: 'unknown'}),
+    error => error.code === 'INVALID_PROVIDER_CONFIG',
+  );
 });
 
 test('prepareTask writes the DSH runtime patch and nothing for openai-chat', () => {

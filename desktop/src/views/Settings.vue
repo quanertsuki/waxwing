@@ -63,23 +63,18 @@
 import { computed, ref, onMounted } from 'vue';
 import { api } from '../api';
 import type { Provider, Settings } from '../api';
+import { DEFAULT_PROVIDER_NAME, DEFAULT_USAGE_LIMITS } from '../contract.generated';
 
 const settings = ref<Settings>({
     defaultProvider: '',
     fallbackProvider: '',
-    usageLimits: {
-        enabled: false,
-        warnCostCny: 3,
-        blockCostCny: 5,
-        warnRequests: 100,
-        blockRequests: 160
-    }
+    usageLimits: { ...DEFAULT_USAGE_LIMITS },
 });
 
 const providers = ref<Provider[]>([]);
 const providerNames = computed(() => {
     const names = providers.value.map(provider => provider.name);
-    return names.includes('dsh-sdk') ? names : ['dsh-sdk', ...names];
+    return names.includes(DEFAULT_PROVIDER_NAME) ? names : [DEFAULT_PROVIDER_NAME, ...names];
 });
 const loading = ref(true);
 const error = ref('');

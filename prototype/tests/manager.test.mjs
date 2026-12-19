@@ -12,10 +12,10 @@ import {fileURLToPath} from 'node:url';
 // Isolation MUST be imported before manager.mjs/common.mjs so the environment
 // is fixed before common.mjs resolves its data root.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const {config,root:ROOT,runsDir:RUNS}=runtimeContext();
-import {budgetFileFor,readRoundBudget,writeRoundBudget} from '../budget.mjs';
+import {budgetFileFor,readRoundBudget,writeRoundBudget} from '../../src/tasks/budget.mjs';
 
 // Defense in depth: refuse to run any createManager call (which calls
 // ensureDirs and writes task files) unless common resolved to the isolated
@@ -34,19 +34,19 @@ function fakeFork() {
     pid: 4242,
     onRun: ({message, reply}) => {
       const roundId = message.roundId;
-      seen.push({id: message.task.id, sessionId: message.task.sessionId, maxTokens: message.maxTokens,
-        effort: message.effort, budgetFile: message.budgetFile});
+      seen.push({id: message.task.id, sessionId: message.task.sessionId, maxTokens: message.round.maxTokens,
+        effort: message.round.effort, budgetFile: message.round.budgetFile});
       // Exactly what worker.mjs does before harness.run: only the DSH SDK path
       // publishes a round budget file.
-      if (message.budgetFile) writeRoundBudget(message.budgetFile, message.maxTokens);
+      if (message.round.budgetFile) writeRoundBudget(message.round.budgetFile, message.round.maxTokens);
       reply.ready({roundId, ownerMarker: message.ownerMarker});
       reply.ack(roundId);
       const finish = () => {
-        reply.result(roundId, {text: `budget=${message.maxTokens}`});
+        reply.result(roundId, {text: `budget=${message.round.maxTokens}`});
         reply.release(roundId);
       };
-      if (message.prompt.includes('[hold]')) return;
-      if (message.prompt.includes('[slow]')) setTimeout(finish, 300); else setImmediate(finish);
+      if (message.round.prompt.includes('[hold]')) return;
+      if (message.round.prompt.includes('[slow]')) setTimeout(finish, 300); else setImmediate(finish);
     },
   });
 }
@@ -218,16 +218,16 @@ test('invalid or unsupported effort is rejected before any task or round is crea
   const before=await manager.action('list');
   const dirsBefore=fs.readdirSync(RUNS).length;
   for(const value of ['low','medium','xhigh','HIGH','maxx',null,1,true,[]]) {
-    await assert.rejects(()=>create({provider:'magpie',prompt:'x',effort:value}),/effort must be one of high, max/,String(value));
+    await assert.rejects(()=>create({provider:'magpie',prompt:'x',effort:value}),error=>error.code==='INVALID_ARGUMENT',String(value));
   }
-  await assert.rejects(()=>create({provider:'deepseek-flash',prompt:'x',effort:'max'}),/effort is not supported/);
+  await assert.rejects(()=>create({provider:'deepseek-flash',prompt:'x',effort:'max'}),error=>error.code==='EFFORT_NOT_SUPPORTED');
   assert.equal((await manager.action('list')).length,before.length);
   assert.equal(fs.readdirSync(RUNS).length,dirsBefore);
   const task=await create({provider:'magpie',maxTokens:2048});
   await settled(task.id);
   const prior=await manager.action('status',{id:task.id});
   for(const value of ['low','maxx',3]) {
-    await assert.rejects(()=>manager.action('rework',{id:task.id,prompt:'bad',effort:value}),/effort must be one of high, max/,String(value));
+    await assert.rejects(()=>manager.action('rework',{id:task.id,prompt:'bad',effort:value}),error=>error.code==='INVALID_ARGUMENT',String(value));
   }
   const after=await manager.action('status',{id:task.id});
   assert.equal(after.roundCount,prior.roundCount);

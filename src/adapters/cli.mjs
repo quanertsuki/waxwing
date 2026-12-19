@@ -131,7 +131,7 @@ async function tui() {
         } else if (['v', 'r', 'a', 's', 'c', 'd'].includes(cmd)) {
           const id = await rl.question('任务 ID: ');
           if (cmd === 'v') lastMessage = JSON.stringify(await request('status', {id}), null, 2) +
-            `\n\n完整最新结果：node prototype/cli.mjs status ${id} --view result\n完整历史：node prototype/cli.mjs status ${id} --view history`;
+            `\n\n完整最新结果：waxwing status ${id} --view result\n完整历史：waxwing status ${id} --view history`;
           if (cmd === 'r') lastMessage = JSON.stringify(await request('rework', {id, prompt: await rl.question('具体返工要求: ')}), null, 2);
           if (cmd === 'a') lastMessage = JSON.stringify(await request('accept', {id, evidence: await rl.question('Delegating Agent 实际验收证据: ')}), null, 2);
           if (cmd === 's') lastMessage = JSON.stringify(await request('cancel', {id}), null, 2);

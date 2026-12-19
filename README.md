@@ -200,8 +200,9 @@ Configure your MCP client to run:
 waxwing-mcp
 ```
 
-Public tools use the `waxwing_*` prefix. The complete `ds_*` catalogue remains
-available as a compatibility alias.
+Public tools use the `waxwing_*` prefix. The `ds_*` names are a deprecated
+`0.1` compatibility alias retained through `0.3.x` and removed in `0.4.0`; the
+alias and its retirement date are declared in `src/adapters/mcp.mjs`.
 
 Core tools include `create`, `list`, `status`, `wait`, `rework`, `accept`, `cancel`,
 `close`, `cleanup_worktree`, `export`, `preview_delete`, and `delete`. Research
@@ -295,8 +296,9 @@ Common environment variables:
 | `WAXWING_PORT` | Loopback manager port, default `43187` |
 | `WAXWING_BACKEND_DIR` | Packaged/custom backend root for the desktop app |
 
-`DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` remain supported compatibility aliases
-during `0.1.x`.
+`DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` are deprecated compatibility aliases
+retained through `0.3.x` and removed in `0.4.0`, together with the `prototype/`
+forwarding entry points.
 
 ## Security model
 

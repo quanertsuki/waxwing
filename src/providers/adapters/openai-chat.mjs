@@ -6,7 +6,7 @@
 import https from 'node:https';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import {ProviderAdapter} from './base.mjs';
+import {ProviderAdapter, stepStartEvent, usageEvent} from './base.mjs';
 import {completePairs, fitConversation, readConversation, saveConversation} from '../conversation.mjs';
 
 function genId(prefix) {
@@ -49,6 +49,7 @@ function messageText(message) {
 
 function providerError(message, finishReason, events) {
     const error = new Error(message);
+    error.code = finishReason;
     error.finishReason = finishReason;
     error.events = events;
     return error;
@@ -132,12 +133,17 @@ function callEndpoint(url, body, apiKey, signal, onProgress) {
             cleanup();
             resolve(value);
         };
+        const abortError = () => {
+            const error = new Error('Aborted');
+            error.code = 'ABORTED';
+            return error;
+        };
         const onAbort = () => {
-            fail(new Error('Aborted'));
+            fail(abortError());
             request?.destroy();
         };
         if (signal?.aborted) {
-            fail(new Error('Aborted'));
+            fail(abortError());
             return;
         }
         signal?.addEventListener?.('abort', onAbort, {once: true});
@@ -231,33 +237,33 @@ function callEndpoint(url, body, apiKey, signal, onProgress) {
     });
 }
 
-function usageEvents(response, providerName, defaultModel) {
+function normalizedUsage(response, providerName, defaultModel) {
     const usage = response.usage || {};
     const cachedTokens = usage.prompt_tokens_details?.cached_tokens || 0;
     const uncachedInput = (usage.prompt_tokens || 0) - cachedTokens;
-
-    return [{
-        type: 'assistant/message',
+    return usageEvent({
         time: (response.created || Math.floor(Date.now() / 1000)) * 1000,
-        data: {
-            usage: {
-                inputTokens: Math.max(0, uncachedInput),
-                cacheReadTokens: cachedTokens,
-                cacheWriteTokens: 0,
-                outputTokens: usage.completion_tokens || 0,
-                totalTokens: usage.total_tokens || 0
-            },
-            message: {
-                id: response.id || genId('msg_'),
-                source: {provider: providerName, model: response.model || defaultModel}
-            }
-        }
-    }];
+        id: response.id || genId('msg_'),
+        provider: providerName,
+        model: response.model || defaultModel,
+        usage: {
+            inputTokens: Math.max(0, uncachedInput),
+            cacheReadTokens: cachedTokens,
+            cacheWriteTokens: 0,
+            outputTokens: usage.completion_tokens || 0,
+            totalTokens: usage.total_tokens,
+        },
+    });
 }
 
 export class OpenAIChatAdapter extends ProviderAdapter {
     static capabilities(config) {
-        return {effort: config?.supportsReasoning === true, sessionContinuity: 'file', budgetPatch: false};
+        return {
+            effort: config?.supportsReasoning === true,
+            tools: config?.supportsTools === true,
+            sessionContinuity: 'file',
+            budgetPatch: false,
+        };
     }
 
     /**
@@ -289,8 +295,10 @@ export class OpenAIChatAdapter extends ProviderAdapter {
      * conversation and is appended to it when it ends, failed rounds
      * included; see ../conversation.mjs for the format and the window rule.
      */
-    async run({prompt, tools, maxTokens, effort, signal, onToolCall, onEvent, conversationFile, roundId}) {
+    async run({round, task, roundId, signal, onToolCall, onEvent}) {
         this.validate();
+        if (!round || typeof round !== 'object') throw new Error('OpenAI chat run requires a round spec');
+        const {prompt, tools, maxTokens, effort, conversationFile} = round;
         const emit = event => onEvent?.(event);
         const stored = conversationFile ? readConversation(conversationFile) : {rounds: [], error: null};
         if (stored.error) {
@@ -358,10 +366,11 @@ export class OpenAIChatAdapter extends ProviderAdapter {
                 stream: this.stream
             };
             if (this.stream) req.stream_options = {include_usage: true};
-            if (this.config.supportsReasoning && effort) req.reasoning_effort = effort;
+            if (effort) req.reasoning_effort = effort;
             if (openaiTools) req.tools = openaiTools;
 
             const requestStartedAt = Date.now();
+            emit(stepStartEvent({time: requestStartedAt}));
             emit({type: 'provider/request-start', time: requestStartedAt,
                 data: {request: requestCount, stream: this.stream}});
             let result;
@@ -380,7 +389,10 @@ export class OpenAIChatAdapter extends ProviderAdapter {
                 const detail = result.raw?.slice(0, 500) ?? JSON.stringify(result.json).slice(0, 500);
                 emit({type: 'provider/request-failed', time: Date.now(),
                     data: {request: requestCount, elapsedMs: Date.now() - requestStartedAt, status: result.status}});
-                throw new Error(`OpenAI API error ${result.status}: ${detail}`);
+                const error = new Error(`OpenAI API error ${result.status}: ${detail}`);
+                error.code = 'PROVIDER_HTTP_ERROR';
+                error.status = result.status;
+                throw error;
             }
 
             let json = result.json;
@@ -391,14 +403,14 @@ export class OpenAIChatAdapter extends ProviderAdapter {
                     emit({type: 'provider/request-failed', time: Date.now(),
                         data: {request: requestCount, elapsedMs: Date.now() - requestStartedAt,
                             error: 'Response is not valid JSON'}});
-                    throw new Error(`OpenAI response is not valid JSON: ${error.message}`);
+                    const invalid = new Error(`OpenAI response is not valid JSON: ${error.message}`);
+                    invalid.code = 'INVALID_RESPONSE';
+                    throw invalid;
                 }
             }
-            const usage = usageEvents(json, this.name, this.model);
-            for (const event of usage) {
-                allEvents.push(event);
-                emit(event);
-            }
+            const event = normalizedUsage(json, this.name, this.model);
+            allEvents.push(event);
+            emit(event);
 
             const choice = json.choices?.[0] || {};
             const msg = choice.message || {};

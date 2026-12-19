@@ -43,14 +43,13 @@ function fakeChild({exitOnClose = true} = {}) {
 }
 
 /** Real Runtime and lifecycle over one retained fake handle. */
-function realRuntime({repository, handle, save}) {
+function realRuntime({repository, handle, save, kill = () => {}}) {
   return new Runtime({
     spawn: () => handle,
+    kill,
     latest: id => repository.peek(id) ?? null,
-    event: () => {},
-    save: ({task}) => save(task),
+    commit: ({task}) => save(task),
     transition: ({task, action}) => applyTransition(task, action),
-    persist: () => {},
   });
 }
 
@@ -63,8 +62,29 @@ function memoryRuntime(records = new Map()) {
   return {
     events,
     records,
-    get: id => records.get(id) ?? null,
+    facts(id) {
+      const rec = records.get(id);
+      if (!rec) return null;
+      return Object.freeze({
+        held: true,
+        live: rec.phase !== 'exited',
+        phase: rec.phase ?? 'idle',
+        closing: Boolean(rec.closing),
+        exitConfirmed: rec.phase === 'exited',
+        unreworkableReason: rec.unreworkableReason ?? null,
+        pid: rec.w?.pid ?? null,
+        roundId: rec.roundId ?? null,
+        health: rec.health ?? 'unknown',
+      });
+    },
     has: id => records.has(id),
+    async forceExit(id) {
+      events.push(['forceExit', id]);
+    },
+    markUntrusted(id, detail) {
+      events.push(['markUntrusted', id, detail]);
+      return true;
+    },
     beginClose(id) {
       const rec = records.get(id);
       if (!rec || rec.closing) return false;
@@ -108,7 +128,7 @@ test('create rolls back the index, directory, and workspace lease after a failed
     const transaction = new TaskTransaction({
       runtime: memoryRuntime(),
       repository,
-      save: task => repository.save(task),
+      commit: (task, events) => repository.commit(task, events),
       workspace: {
         materialize: () => ({mode: 'shared', executionWorkspace: root}),
         rollback: lease => rolledBack.push(lease),
@@ -172,18 +192,25 @@ test('stop without a runtime handle closes directly and records the final event'
     repository.remember(task);
     fs.mkdirSync(path.join(root, 'runs', task.id), {recursive: true});
     const events = [];
+    const commits = [];
     const transaction = new TaskTransaction({
       runtime: memoryRuntime(),
       repository,
-      save: value => repository.save(value),
-      event: (value, payload) => events.push({status: value.status, ...payload}),
+      commit: (value, payloads = []) => {
+        commits.push({status: value.status, events: payloads});
+        return repository.commit(value, payloads);
+      },
       acceptance: {
-        writeReportAndSave: (value, {save}) => ({task: save({...value, reportHash: 'report-hash'})}),
+        writeReportAndCommit: (value, {commit, events: payloads}) => ({
+          task: commit({...value, reportHash: 'report-hash'}, payloads),
+        }),
       },
     });
     const result = await transaction.stop(task.id, {closed: true});
     assert.equal(result.task.status, 'closed');
     assert.equal(result.task.reportHash, 'report-hash');
+    events.push(...commits.flatMap(entry => entry.events));
+    assert.equal(commits.length, 1, 'the final record and its event commit together');
     assert.deepEqual(events.map(value => value.kind), ['closed']);
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
@@ -205,10 +232,11 @@ test('a close cleanup failure fails the stopping task and the next close can fin
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => repository.save(value),
-      event: () => {},
+      commit: (value, events) => repository.commit(value, events),
       acceptance: {
-        writeReportAndSave: (value, {save}) => ({task: save({...value, reportHash: 'report-hash'})}),
+        writeReportAndCommit: (value, {commit, events}) => ({
+          task: commit({...value, reportHash: 'report-hash'}, events),
+        }),
       },
     });
 
@@ -244,12 +272,10 @@ test('stop with a live runtime persists stopping before confirming exit and merg
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => {
+      commit: (value, events) => {
         statuses.push(value.status);
-        return repository.save(value);
+        return repository.commit(value, events);
       },
-      event: () => {},
-      terminate: async () => {},
     });
     runtime.waitForExit = async () => {
       repository.remember({...repository.peek(task.id), output: 'latest', status: 'awaiting_review'});
@@ -282,9 +308,9 @@ test('a failed terminal save after exit keeps the handle and allows another stop
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => {
+      commit: (value, events) => {
         if (failFinal && value.status === 'cancelled') throw new Error('disk full');
-        return repository.save(value);
+        return repository.commit(value, events);
       },
       acceptance: {report: () => ({hash: 'report-hash'})},
     });
@@ -323,7 +349,7 @@ test('a real runtime retains an exited handle so a failed close save can retry',
       reportsDir: path.join(root, 'reports'),
       grantsDir: path.join(root, 'runtime'),
     });
-    const transaction = new TaskTransaction({runtime, repository, save, event: () => {}, acceptance});
+    const transaction = new TaskTransaction({runtime, repository, commit: save, acceptance});
 
     await assert.rejects(() => transaction.stop(task.id, {closed: true}), /disk full/);
     assert.equal(repository.peek(task.id).status, 'stopping', 'the final state was never made durable');
@@ -358,7 +384,10 @@ test('a worker that ignores close is force-killed through its owned handle', asy
       });
     };
     const save = value => repository.save(value);
-    const runtime = realRuntime({repository, handle, save});
+    const runtime = realRuntime({
+      repository, handle, save,
+      kill: owned => killOwnedRuntime(owned, {platform: 'darwin'}),
+    });
     runtime.adopt(task, handle, 'owner-marker');
     const acceptance = new AcceptanceService({
       reportsDir: path.join(root, 'reports'),
@@ -367,10 +396,9 @@ test('a worker that ignores close is force-killed through its owned handle', asy
     // POSIX branch on every OS: no command-line inspection is involved, which
     // is what keeps forced exit working where /proc does not exist.
     const transaction = new TaskTransaction({
-      runtime, repository, save, event: () => {}, acceptance,
+      runtime, repository, commit: save, acceptance,
       gracefulExitTimeoutMs: 20,
       forceExitTimeoutMs: 1_000,
-      terminate: ({rec}) => killOwnedRuntime(rec.w, {platform: 'darwin'}),
     });
 
     const result = await transaction.stop(task.id, {closed: true});
@@ -393,7 +421,7 @@ test('a real runtime forgets the handle after a normal confirmed close', async (
     const save = value => repository.save(value);
     const runtime = realRuntime({repository, handle, save});
     runtime.adopt(task, handle, 'owner-marker');
-    const transaction = new TaskTransaction({runtime, repository, save, event: () => {}});
+    const transaction = new TaskTransaction({runtime, repository, commit: save});
 
     const result = await transaction.stop(task.id, {closed: false});
     assert.equal(result.task.status, 'cancelled');
@@ -428,8 +456,7 @@ test('an unexpected exit fails the task and the next close forgets the handle', 
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save,
-      event: () => {},
+      commit: save,
       acceptance: new AcceptanceService({
         reportsDir: path.join(root, 'reports'),
         grantsDir: path.join(root, 'runtime'),
@@ -460,7 +487,7 @@ test('a close error is persisted before the handle is forgotten', async () => {
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => repository.save(value),
+      commit: value => repository.commit(value),
     });
 
     await assert.rejects(() => transaction.stop(task.id, {closed: true}),
@@ -489,9 +516,7 @@ test('a failed force-exit leaves the runtime handle and status for manual recove
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => repository.save(value),
-      event: () => {},
-      terminate: async () => {},
+      commit: value => repository.commit(value),
     });
     await assert.rejects(() => transaction.stop(task.id, {closed: true}),
       /could not confirm worker exit/);
@@ -534,8 +559,10 @@ test('prepareRun waits at the release gate before numbering and saving the next 
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => repository.save(value),
-      event: (value, payload) => events.push({task: value, payload}),
+      commit: (value, payloads = []) => {
+        payloads.forEach(payload => events.push({task: value, payload}));
+        return repository.commit(value, payloads);
+      },
       acceptance: {revoke: value => ({...value, acceptance: null, reportHash: null})},
     });
 
@@ -585,7 +612,7 @@ test('prepareRun refuses a running task and an un-released previous runtime with
     const transaction = new TaskTransaction({
       runtime,
       repository,
-      save: value => { saved += 1; return repository.save(value); },
+      commit: value => { saved += 1; return repository.commit(value); },
       acceptance: {revoke: value => ({...value, acceptance: null, reportHash: null})},
     });
     await assert.rejects(

@@ -6,15 +6,17 @@ import {loadConfiguration} from './load.mjs';
 
 /**
  * Resolve everything a launcher needs from one configuration load.
- * @param options.here - directory containing server.mjs (the prototype dir).
+ * @param options.here - resource directory containing config.json (prototype/);
+ *   the manager entry point lives in the sibling src/ directory.
  * @param options.env - environment, injectable for tests.
  */
 export function managerPaths({here, env = process.env} = {}) {
-  if (!here) throw new Error('managerPaths requires the prototype directory');
+  if (!here) throw new Error('managerPaths requires the configuration directory');
   const loaded = loadConfiguration({here, env});
   const config = loaded.config;
   const dataRoot = path.resolve(config.root);
   const runtimeDir = path.join(dataRoot, 'runtime');
+  const managerDir = path.resolve(here, '..', 'src');
   return {
     dataRoot,
     runsDir: path.join(dataRoot, 'runs'),
@@ -27,8 +29,8 @@ export function managerPaths({here, env = process.env} = {}) {
     localConfigSource: loaded.localConfigSource,
     node: config.node,
     port: config.port,
-    managerScript: path.resolve(path.join(here, 'server.mjs')),
-    managerDir: path.resolve(here),
+    managerScript: path.join(managerDir, 'server.mjs'),
+    managerDir,
     managerUrl: `http://127.0.0.1:${config.port}/api`,
     tokenFile: path.join(runtimeDir, 'server-token'),
   };

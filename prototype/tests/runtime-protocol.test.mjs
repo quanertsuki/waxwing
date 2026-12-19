@@ -7,8 +7,8 @@ import path from 'node:path';
 import {createFakeWorker} from './fake-worker.mjs';
 import {fileURLToPath} from 'node:url';
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const ROOT=runtimeContext().root;
 // Test-owned configuration: mutations affect only this manager instance.
 const config={...runtimeContext().config};
@@ -59,50 +59,50 @@ function handleRun(message,worker,reply) {
   const entry={
     roundId,
     taskId:message.task.id,
-    prompt:message.prompt,
+    prompt:message.round.prompt,
     provider:message.task.provider?.type,
     release:null,
   };
   runs.push(entry);
   reply.ready({roundId, ownerMarker:message.ownerMarker, pid:worker.pid, startedAt:new Date().toISOString()});
-  if(message.prompt.includes('[no-ack]'))return;
+  if(message.round.prompt.includes('[no-ack]'))return;
   reply.ack(roundId);
 
-  if(message.prompt.includes('[hold-result]')) {
+  if(message.round.prompt.includes('[hold-result]')) {
     reply.result(roundId,{text:'first result'});
     entry.release=()=>release(message,reply);
     return;
   }
-  if(message.prompt.includes('[hold-error]')) {
+  if(message.round.prompt.includes('[hold-error]')) {
     reply.error(roundId,{error:'first provider failed'});
     entry.release=()=>release(message,reply);
     return;
   }
-  if(message.prompt.includes('[release-on-close]')) {
+  if(message.round.prompt.includes('[release-on-close]')) {
     reply.result(roundId,{text:'waiting for close'});
     worker.pendingRelease=()=>release(message,reply);
     return;
   }
-  if(message.prompt.includes('[stale-heartbeat]')) {
+  if(message.round.prompt.includes('[stale-heartbeat]')) {
     reply.heartbeat(roundId);
     entry.release=()=>release(message,reply);
     return;
   }
-  if(message.prompt.includes('[stale-event]')) {
+  if(message.round.prompt.includes('[stale-event]')) {
     reply.event('round-00000000-0000-4000-8000-000000000000',{type:'late/old-round'});
   }
-  if(message.prompt.includes('[duplicate-result]')) {
+  if(message.round.prompt.includes('[duplicate-result]')) {
     reply.result(roundId,{text:'only result'});
     reply.result(roundId,{text:'duplicate must be ignored'});
     entry.release=()=>release(message,reply);
     setImmediate(()=>entry.release?.());
     return;
   }
-  if(message.prompt.includes('[worker-busy]')) {
+  if(message.round.prompt.includes('[worker-busy]')) {
     reply.busy(roundId);
     return;
   }
-  if(message.prompt.includes('[release-only]')) {
+  if(message.round.prompt.includes('[release-only]')) {
     entry.release=()=>release(message,reply);
     setImmediate(()=>entry.release?.());
     return;

@@ -1,5 +1,5 @@
 {
-  "name": "dsh-sdk",
+  "name": "local-dsh",
   "type": "dsh-sdk",
   "model": "deepseek-flash"
 }

@@ -10,14 +10,15 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 // Isolation MUST be imported before common.mjs or manager.mjs.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {runtimeContext} from '../common.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const ROOT=runtimeContext().root;
 // Test-owned configuration: mutations affect only this manager instance.
 const config={...runtimeContext().config};
-import {usageForStatus} from '../usage.mjs';
-import {createManager} from '../manager.mjs';
-import * as cli from '../cli.mjs';
-import {catalogue,handle} from '../mcp.mjs';
+import {usageForStatus} from '../../src/usage/legacy.mjs';
+import {createManager} from '../../src/manager.mjs';
+import * as cli from '../../src/adapters/cli.mjs';
+import {catalogue,handle} from '../../src/adapters/mcp.mjs';
+import {usageEvent} from '../../src/providers/adapters/base.mjs';
 
 const samePath=(a,b)=>{const left=path.resolve(a),right=path.resolve(b);
     return process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;};
@@ -53,10 +54,8 @@ function envelope(time,type,data) {
         event:{type,time,data}}}};
 }
 function assistant(time,{id=`limits-${++responseCounter}`,usage,turn=1,step=1,model='llm-default'}={}) {
-    const data={turn,step,message:{id,role:'assistant',content:[{type:'text',text:'synthetic'}],
-        source:{kind:'model',provider:'rl2-kimi',model}}};
-    if (usage!==undefined) data.usage=usage;
-    return envelope(time,'assistant/message',data);
+    const event=usageEvent({time,id,provider:'rl2-kimi',model,turn,step,usage:usage??null});
+    return envelope(time,event.type,event.data);
 }
 function appendUsage(dir,count,{usage=tokens(1,0,0,1),missing=0,time=beijing(10),model='llm-default'}={}) {
     const events=[];
@@ -76,10 +75,10 @@ function makeWorker({delay=250}={}) {
             return;
         }
         if (message.kind!=='run') return;
-        stats.runs.push({taskId:message.task.id,prompt:message.prompt,maxTokens:message.maxTokens});
+        stats.runs.push({taskId:message.task.id,prompt:message.round.prompt,maxTokens:message.round.maxTokens});
         // Only write budget file for DSH SDK providers (OpenAI providers don't use it)
-        if (message.budgetFile) {
-            fs.writeFileSync(message.budgetFile,JSON.stringify({maxTokens:message.maxTokens}));
+        if (message.round.budgetFile) {
+            fs.writeFileSync(message.round.budgetFile,JSON.stringify({maxTokens:message.round.maxTokens}));
         }
         child.emit('message',{kind:'ready',roundId:message.roundId,ownerMarker:message.ownerMarker});
         child.emit('message',{kind:'ack',roundId:message.roundId});
@@ -88,7 +87,7 @@ function makeWorker({delay=250}={}) {
             child.emit('message',{kind:'result',roundId:message.roundId,text:'done',finishReason:'completed'});
             child.emit('message',{kind:'released',roundId:message.roundId});
         };
-        if (message.prompt.includes('[slow]')) setTimeout(finish,delay); else setImmediate(finish);
+        if (message.round.prompt.includes('[slow]')) setTimeout(finish,delay); else setImmediate(finish);
     }
     function fork() {
         const child=new EventEmitter();

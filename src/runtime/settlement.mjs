@@ -58,13 +58,13 @@ export class RuntimeSettlement {
     now = () => new Date().toISOString(),
     fallbackProvider = () => null,
     defaultModel = () => null,
-    supportsEffort = () => false,
+    rounds = null,
   } = {}) {
     this.terminate = terminate;
     this.now = now;
     this.fallbackProvider = fallbackProvider;
     this.defaultModel = defaultModel;
-    this.supportsEffort = supportsEffort;
+    this.rounds = rounds;
   }
 
   // --- terminal round --------------------------------------------------------
@@ -115,6 +115,7 @@ export class RuntimeSettlement {
     }
     const provider = this.fallbackProvider(fallbackName);
     if (!provider) return null;
+    if (!this.rounds) throw new Error('rounds dependency is required for provider fallback');
     const candidate = detached(task);
     const round = candidate.rounds[0];
     const at = this.now();
@@ -143,7 +144,7 @@ export class RuntimeSettlement {
         taskId: task.id,
         prompt: round.prompt,
         maxTokens: round.maxTokens,
-        effort: this.supportsEffort(provider) ? round.effort ?? null : null,
+        effort: this.rounds.resolveEffort(provider, {inherited: round.effort}),
         providerName: fallbackName,
       },
     });
@@ -354,10 +355,11 @@ export class RuntimeSettlement {
       manualActionRequired,
       recovery: {at, reason},
     };
+    const base = {...task};
+    delete base.runtime;
     const action = task.status === 'stopping' ? 'fail_stop' : 'fail';
-    const nextTask = transition(task, action);
+    const nextTask = transition(base, action);
     nextTask.updatedAt = at;
-    nextTask.runtime = nextRuntime;
     nextTask.error = manualActionRequired
       ? `Manager restarted with an unverified residual runtime (PID ${nextRuntime.pid}); workspace lock retained for manual resolution`
       : 'Manager restarted; the old runtime is no longer reusable, so inspect the workspace and create a new task for follow-up work';

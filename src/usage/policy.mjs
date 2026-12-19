@@ -1,7 +1,6 @@
 const LIMIT_FIELDS = ['enabled', 'warnCostCny', 'blockCostCny', 'warnRequests', 'blockRequests'];
 const COST_FIELDS = ['warnCostCny', 'blockCostCny'];
 const REQUEST_FIELDS = ['warnRequests', 'blockRequests'];
-const OVERRIDE_REASON_LIMIT = 1000;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -153,23 +152,10 @@ export function boundedReason(value, max = 200) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** Parse the one-round override intent independently of the limit values. */
+/** Project the operation catalogue's validated override fields. */
 export function parseOverride(args = {}) {
-  if (args.overrideLimits !== undefined && typeof args.overrideLimits !== 'boolean') {
-    throw new Error('overrideLimits must be a boolean');
-  }
-  if (args.overrideReason !== undefined && typeof args.overrideReason !== 'string') {
-    throw new Error('overrideReason must be a string');
-  }
-  if (typeof args.overrideReason === 'string' && args.overrideReason.length > OVERRIDE_REASON_LIMIT) {
-    throw new Error(`overrideReason must be at most ${OVERRIDE_REASON_LIMIT} characters`);
-  }
-  const enabled = args.overrideLimits === true;
-  if (enabled && !(typeof args.overrideReason === 'string' && args.overrideReason.trim())) {
-    throw new Error('overrideLimits requires a nonempty overrideReason');
-  }
   return {
-    enabled,
+    enabled: args.overrideLimits === true,
     reason: typeof args.overrideReason === 'string' ? args.overrideReason : null,
   };
 }
@@ -294,4 +280,4 @@ export function unavailableUsageView(task, statusUsage) {
   };
 }
 
-export {LIMIT_FIELDS, OVERRIDE_REASON_LIMIT};
+export {LIMIT_FIELDS};

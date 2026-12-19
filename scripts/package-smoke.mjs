@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
+const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const tempRoot = path.resolve(os.tmpdir());
 const work = fs.mkdtempSync(path.join(tempRoot, 'waxwing-package-smoke-'));
 const packDir = path.join(work, 'pack');
@@ -186,10 +187,10 @@ try {
     throw new Error(`health returned an unexpected manager: ${healthResult.stdout}`);
   }
 
-  const mcp = await runMcp(
-    path.join(moduleRoot, '@quanernya', 'waxwing', 'bin', 'waxwing-mcp.mjs'),
-    env,
-  );
+  const packageDir = path.join(moduleRoot, ...manifest.name.split('/'));
+  const mcpEntry = manifest.bin?.['waxwing-mcp'];
+  if (typeof mcpEntry !== 'string') throw new Error('package.json must declare the waxwing-mcp bin entry');
+  const mcp = await runMcp(path.join(packageDir, mcpEntry), env);
   const initialized = mcp.responses.find(response => response.id === 1);
   if (initialized?.result?.serverInfo?.name !== 'waxwing') {
     throw new Error(`MCP initialization failed: ${JSON.stringify(mcp.responses)}`);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-/** The backend directory that owns config.json and the manager scripts. */
+/** Resource directory owning config.json, pricing.json, and the execution policy. */
 export const PROTOTYPE_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',

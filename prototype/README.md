@@ -1,27 +1,32 @@
-# Compatibility Runtime
+# Compatibility Layer and Resources
 
-`prototype/` contains Waxwing's `0.1.x` runtime implementation and legacy entry
-points. The public CLI and MCP binaries call the adapters in `src/adapters/`;
-new integrations should use `waxwing` and `waxwing-mcp`.
+`prototype/` holds Waxwing's configuration resources and deprecated `0.1`
+compatibility entry points. Every implementation lives under `src/`; the
+forwarders here re-export those modules and start the CLI, MCP, server, and
+Worker entry points when invoked directly. The compatibility layer is retained
+through `0.3.x` and removed in `0.4.0`.
+
+New integrations use the `waxwing` and `waxwing-mcp` binaries and import
+`src/` modules directly.
 
 ## Module boundaries
 
 | Path | Responsibility |
 | --- | --- |
-| `server.mjs` | Loopback HTTP shell with Host, Origin, and bearer-token checks |
-| `manager.mjs` | Coordinator for lifecycle, runtime, workspace, reports, usage, and deletion grants |
-| `worker.mjs` | One Worker Agent runtime with DSH SDK or OpenAI-compatible Providers |
-| `providers/` | Provider validation and OpenAI Chat Completions adapter |
-| `usage.mjs` | Incremental token, latency, and estimated-cost aggregation |
-| `cli.mjs` / `client.mjs` | Legacy CLI and manager bootstrap/reuse |
-| `mcp.mjs` | Legacy MCP implementation exposed by `src/adapters/mcp.mjs` |
-| `budget.mjs` | One-request `max_tokens` validation |
-| `execution-policy.md` | Optional per-round execution policy |
+| `manager.mjs` | Deprecated forwarder to `src/manager.mjs` (coordinator) |
+| `server.mjs` | Deprecated forwarder to `src/server.mjs` (loopback HTTP gateway) |
+| `worker.mjs` | Deprecated forwarder to `src/worker.mjs` (round Worker process) |
+| `usage.mjs` | Deprecated forwarder to `src/usage/legacy.mjs` (old usage call shape) |
+| `cli.mjs` / `mcp.mjs` | Deprecated forwarders to `src/adapters/` |
+| `client.mjs` / `common.mjs` / `config.mjs` | Deprecated forwarders for the loopback client, context/path helpers, and configuration loader |
+| `budget.mjs` / `effort.mjs` / `budget-plugin.mjs` | Deprecated forwarders to `src/tasks/` and `src/providers/` |
+| `providers/` | Deprecated forwarders to `src/providers/` |
+| `config.json`, `config.example.json`, `config.local.example.json` | Configuration resources |
+| `execution-policy.md`, `pricing.json` | Execution policy and local pricing resources |
 
-The extracted public facades live under `src/tasks`, `src/workspace`,
-`src/runtime`, `src/acceptance`, `src/research`, `src/usage`, `src/providers`, and
-`src/adapters`. Some facades still delegate here while the manager is split
-incrementally.
+All runtime modules live under `src/`: `src/manager.mjs`, `src/server.mjs`,
+`src/worker.mjs`, `src/tasks`, `src/workspace`, `src/runtime`, `src/acceptance`,
+`src/research`, `src/usage`, `src/providers`, and `src/adapters`.
 
 ## Configuration
 
@@ -89,8 +94,9 @@ captured before shard runtimes close, failed shards do not erase successful
 ones, and `research_collect` writes one aggregate Markdown report.
 
 Use CLI `research-start`, `research-wait`, `research-status`,
-`research-collect`, and `research-cancel`, or the matching MCP tools with both
-`waxwing_` and `ds_` prefixes. This path deliberately does not support multiple execution Agents
+`research-collect`, and `research-cancel`, or the matching MCP tools with the
+`waxwing_` prefix. The deprecated `ds_` aliases remain through `0.3.x` and are
+removed in `0.4.0`. This path deliberately does not support multiple execution Agents
 writing concurrently in one physical project directory; use isolated
 worktrees, or serialize writes through `workspaceMode=shared`.
 
@@ -119,7 +125,7 @@ neither condition is treated as success.
 
 ## Usage and limits
 
-`usage.mjs` reads assistant message and round events, deduplicates by message ID,
+`src/usage/metrics.mjs` reads assistant message and round events, deduplicates by message ID,
 and stores metadata-only indexes. Message bodies are not copied into the index.
 
 `usageLimits.enabled=false` is the default. Request and cost values are still
@@ -167,3 +173,11 @@ excluded from CI.
 - Acceptance evidence is stored but cannot be proven to have been executed.
 - Browser origins are rejected; do not call the manager directly from a page.
 - The Windows `0.1` desktop artifact is unsigned.
+
+## Compatibility retirement
+
+The `0.1` compatibility surface is deprecated as a whole: the `prototype/`
+entry points and import paths, the `ds_*` MCP tool aliases, and the
+`DSH_SUBAGENT_*` / `DSH_PROTOTYPE_*` environment aliases are retained through
+`0.3.x` and removed in `0.4.0`. The MCP alias and its retirement version are
+declared in `src/adapters/mcp.mjs`.

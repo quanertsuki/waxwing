@@ -18,9 +18,9 @@
         <label>
           <span>工作区模式</span>
           <select v-model="form.workspaceMode">
-            <option value="auto">自动（推荐）</option>
-            <option value="worktree">Git worktree</option>
-            <option value="shared">共享目录</option>
+            <option v-for="mode in WORKSPACE_MODES" :key="mode" :value="mode">
+              {{ workspaceModeLabels[mode] }}
+            </option>
           </select>
         </label>
         <label>
@@ -59,15 +59,21 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { api } from '../api';
-import type { CreateTaskInput } from '../api';
+import type { CreateTaskInput, WorkspaceMode } from '../api';
+import { DEFAULT_WORKSPACE_MODE, WORKSPACE_MODES } from '../contract.generated';
 
 const emit = defineEmits<{ close: []; created: [] }>();
 const submitting = ref(false);
 const error = ref('');
 const maxTokens = ref('');
+const workspaceModeLabels: Record<WorkspaceMode, string> = {
+  auto: '自动（推荐）',
+  worktree: 'Git worktree',
+  shared: '共享目录',
+};
 const form = ref<CreateTaskInput>({
   workspace: '',
-  workspaceMode: 'auto',
+  workspaceMode: DEFAULT_WORKSPACE_MODE,
   prompt: '',
   plan: '',
   criteria: '',

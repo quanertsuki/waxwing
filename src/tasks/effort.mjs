@@ -1,13 +1,16 @@
 // Reasoning effort for openai-chat rounds. The Waxwing group offers high and
 // max; high is the default, max is the per-round escalation for a task that
 // keeps failing. Values are validated before any task or round is written.
-export const EFFORTS = ['high', 'max'];
+import {EFFORTS} from '../operations/catalogue.mjs';
+export {EFFORTS};
 export const DEFAULT_EFFORT = 'high';
 
 /** Validate one effort value. */
 export function assertEffort(value, label = 'effort') {
   if (typeof value !== 'string' || !EFFORTS.includes(value)) {
-    throw new Error(`${label} must be one of ${EFFORTS.join(', ')}`);
+    const error = new Error(`${label} must be one of ${EFFORTS.join(', ')}`);
+    error.code = 'INVALID_EFFORT';
+    throw error;
   }
   return value;
 }

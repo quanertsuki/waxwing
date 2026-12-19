@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomicWriteText, sha256 as hashBytes} from '../storage/durable-file.mjs';
+import {PROVIDER_EVENTS} from '../providers/adapters/base.mjs';
 
 const INDEX_VERSION=1;
 const INDEX_NAME='usage-index.json';
@@ -329,14 +330,12 @@ function processRoundFinished(index,record) {
     if (!entry) return;
     if (!entry.finishedAt) entry.finishedAt=isoFromMs(timeFromAt(record.at));
 }
-function addAssistant(index,event,outer,task) {
+function addUsage(index,event,outer,task) {
     const data=event.data&&typeof event.data==='object'?event.data:{};
-    const message=data.message&&typeof data.message==='object'?data.message:{};
-    const source=message.source&&typeof message.source==='object'?message.source:{};
-    const id=typeof message.id==='string'&&message.id?message.id:null;
+    const id=typeof data.id==='string'&&data.id?data.id:null;
     const eventTime=Number.isFinite(event.time)?event.time:timeFromAt(outer?.at);
     const at=isoFromMs(eventTime)??(typeof outer?.at==='string'?outer.at:null);
-    const rawModel=typeof source.model==='string'&&source.model?source.model:null;
+    const rawModel=typeof data.model==='string'&&data.model?data.model:null;
     const taskModel=typeof task.model==='string'&&task.model?task.model:null;
     const modelAssumed=rawModel===null&&taskModel!==null;
     const usagePresent=Boolean(data.usage&&typeof data.usage==='object'&&!Array.isArray(data.usage));
@@ -362,7 +361,7 @@ function addAssistant(index,event,outer,task) {
         round:index.currentRound,
         turn:Number.isSafeInteger(data.turn)?data.turn:null,
         step:Number.isSafeInteger(data.step)?data.step:null,
-        provider:typeof source.provider==='string'&&source.provider?source.provider:null,
+        provider:typeof data.provider==='string'&&data.provider?data.provider:null,
         model:rawModel??taskModel,
         modelAssumed,
         usage:usagePresent,
@@ -394,11 +393,11 @@ function processEvent(record,index,task) {
     if (record.kind!=='event') return;
     const event=record.notification?.params?.event;
     if (!event||typeof event!=='object'||Array.isArray(event)) return;
-    if (event.type==='step/start') {
+    if (event.type===PROVIDER_EVENTS.stepStart) {
         index.pendingStep={time:Number.isFinite(event.time)?event.time:null,round:index.currentRound};
         return;
     }
-    if (event.type==='assistant/message') addAssistant(index,event,record,task);
+    if (event.type===PROVIDER_EVENTS.usage) addUsage(index,event,record,task);
 }
 function processBuffer(index,buffer,baseOffset,task) {
     let lineStart=0;

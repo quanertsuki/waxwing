@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {ProviderAdapter} from './base.mjs';
+import {ProviderAdapter, stepStartEvent, usageEvent} from './base.mjs';
 import {budgetFileFor, writeRoundBudget} from '../../tasks/budget.mjs';
 
 // `src/providers/budget-plugin.mjs`, mounted by absolute path. The plugin reads
@@ -16,9 +16,40 @@ import {budgetFileFor, writeRoundBudget} from '../../tasks/budget.mjs';
 const BUDGET_PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'budget-plugin.mjs')
     .replaceAll('\\', '/');
 
+function plainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Translate harness events that belong to the usage contract into the
+ * normalized provider events. Other harness events pass through unchanged.
+ */
+function normalizeHarnessEvent(event) {
+    if (!plainObject(event)) return event;
+    if (event.type === 'step/start') {
+        const data = plainObject(event.data) ? event.data : {};
+        return stepStartEvent({time: event.time, turn: data.turn, step: data.step});
+    }
+    if (event.type === 'assistant/message') {
+        const data = plainObject(event.data) ? event.data : {};
+        const message = plainObject(data.message) ? data.message : {};
+        const source = plainObject(message.source) ? message.source : {};
+        return usageEvent({
+            time: Number.isFinite(event.time) ? event.time : Date.now(),
+            id: typeof message.id === 'string' ? message.id : null,
+            provider: source.provider,
+            model: source.model,
+            turn: data.turn,
+            step: data.step,
+            usage: data.usage ?? null,
+        });
+    }
+    return event;
+}
+
 export class DshSdkAdapter extends ProviderAdapter {
     static capabilities() {
-        return {effort: false, sessionContinuity: 'process', budgetPatch: true};
+        return {effort: false, tools: false, sessionContinuity: 'process', budgetPatch: true};
     }
 
     /**
@@ -86,11 +117,16 @@ export class DshSdkAdapter extends ProviderAdapter {
         return harness;
     }
 
-    async run({prompt, maxTokens, task, budgetFile, onEvent, onStart}) {
+    async run({round, task, onEvent, onStart}) {
         if (!task || typeof task !== 'object') throw new Error('DSH SDK run requires a task record');
+        if (!round || typeof round !== 'object') throw new Error('DSH SDK run requires a round spec');
+        const {prompt, maxTokens, budgetFile} = round;
+        if (typeof budgetFile !== 'string' || !budgetFile) {
+            throw new Error('DSH SDK run requires a round budget file');
+        }
         // Publish the round budget before any harness work so the mounted
         // task-budget plugin reads this round's value from the first request.
-        writeRoundBudget(budgetFile ?? budgetFileFor(path.dirname(task.patch)), maxTokens);
+        writeRoundBudget(budgetFile, maxTokens);
 
         const firstStart = !this.harness;
         const harness = await this.#harness(task, maxTokens);
@@ -98,7 +134,10 @@ export class DshSdkAdapter extends ProviderAdapter {
 
         const result = await harness.run(prompt, {
             sessionId: task.sessionId,
-            onNotification: n => onEvent?.(n?.params?.event ?? n?.event ?? n),
+            onNotification: notification => {
+                const event = notification?.params?.event ?? notification?.event ?? notification;
+                onEvent?.(normalizeHarnessEvent(event));
+            },
         });
         const ending = result.events?.filter(event => event.type === 'turn/end').at(-1);
         return {

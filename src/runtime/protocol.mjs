@@ -74,21 +74,26 @@ function isNotification(value) {
 }
 
 /** Build the run message the manager sends. */
-export function runMessage({roundId, task, prompt, maxTokens, effort = null, ownerMarker, budgetFile, conversationFile}) {
+export function runMessage({roundId, task, round, ownerMarker}) {
   if (!isRoundId(roundId)) throw new Error('A valid roundId is required');
+  if (!round || typeof round !== 'object') throw new Error('A round spec is required');
   const message = {
     kind: 'run',
     roundId,
     protocolVersion: ROUND_PROTOCOL_VERSION,
     task,
-    prompt,
-    maxTokens,
-    effort: effort ?? null,
+    round: {
+      prompt: round.prompt,
+      maxTokens: round.maxTokens,
+      effort: round.effort ?? null,
+      tools: round.tools ?? null,
+      budgetFile: round.budgetFile ?? null,
+      conversationFile: round.conversationFile ?? null,
+    },
     ownerMarker,
   };
-  if (budgetFile) message.budgetFile = budgetFile;
-  // Named only for a provider that keeps continuity in a file.
-  if (conversationFile) message.conversationFile = conversationFile;
+  const parsed = parseRunMessage(message);
+  if (!parsed.ok) throw new Error(parsed.reason);
   return message;
 }
 
@@ -100,10 +105,28 @@ export function parseRunMessage(message) {
   }
   if (!isRoundId(message.roundId)) return {ok: false, reason: 'run requires a valid roundId'};
   if (!message.task || typeof message.task !== 'object') return {ok: false, reason: 'run requires a task'};
-  if (typeof message.prompt !== 'string') return {ok: false, reason: 'run requires a prompt'};
-  if (message.conversationFile !== undefined &&
-      (typeof message.conversationFile !== 'string' || !message.conversationFile)) {
-    return {ok: false, reason: 'run conversationFile must be a nonempty string'};
+  if (!message.task.provider || typeof message.task.provider !== 'object') {
+    return {ok: false, reason: 'run task requires a provider'};
+  }
+  const round = message.round;
+  if (!round || typeof round !== 'object' || Array.isArray(round)) {
+    return {ok: false, reason: 'run requires a round spec'};
+  }
+  if (typeof round.prompt !== 'string') return {ok: false, reason: 'run requires a prompt'};
+  if (!Number.isSafeInteger(round.maxTokens) || round.maxTokens <= 0) {
+    return {ok: false, reason: 'run maxTokens must be a positive safe integer'};
+  }
+  if (!('effort' in round) || !(round.effort === null || typeof round.effort === 'string')) {
+    return {ok: false, reason: 'run effort must be a string or null'};
+  }
+  if (!('tools' in round) || !(round.tools === null || Array.isArray(round.tools))) {
+    return {ok: false, reason: 'run tools must be an array or null'};
+  }
+  for (const key of ['budgetFile', 'conversationFile']) {
+    if (!(key in round) || !(round[key] === null ||
+        (typeof round[key] === 'string' && round[key].length > 0))) {
+      return {ok: false, reason: `run ${key} must be a nonempty string or null`};
+    }
   }
   return {ok: true, reason: null, message};
 }

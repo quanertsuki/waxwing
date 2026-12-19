@@ -2,26 +2,47 @@
 // here, and the task view types come from contract.generated.ts, which is
 // generated from the real manager output.
 import { invoke } from '@tauri-apps/api/core';
+import { DEFAULT_PAGE_LIMIT, DEFAULT_VIEW } from './contract.generated';
 import type {
+  AcceptTaskInput,
+  CancelTaskInput,
+  CleanupWorktreeInput,
+  CloseTaskInput,
+  CreateTaskInput,
+  ReworkInput,
   Task,
   TaskDetail,
   TaskDetailUsage,
   TaskEvent,
   TaskRound,
   TaskRuntime,
+  TaskStatusInput,
   TaskUsage,
+  TaskView,
+  UsageLimitsOverride,
   UsageRound,
+  WorkspaceMode,
 } from './contract.generated';
 
 export type {
+  AcceptTaskInput,
+  CancelTaskInput,
+  CleanupWorktreeInput,
+  CloseTaskInput,
+  CreateTaskInput,
+  ReworkInput,
   Task,
   TaskDetail,
   TaskDetailUsage,
   TaskEvent,
   TaskRound,
   TaskRuntime,
+  TaskStatusInput,
   TaskUsage,
+  TaskView,
+  UsageLimitsOverride,
   UsageRound,
+  WorkspaceMode,
 };
 
 export interface TaskViewPage {
@@ -78,29 +99,12 @@ export interface SaveSettingsResult {
   settings: Settings;
 }
 
-export interface CreateTaskInput {
-  workspace: string;
-  prompt: string;
-  plan?: string;
-  criteria?: string;
-  workspaceMode?: string;
-  maxTokens?: number;
-  effort?: string;
-}
-
-export interface ReworkInput {
-  id: string;
-  prompt: string;
-  maxTokens?: number;
-  effort?: string;
-}
-
 export type ManagerHealth = 'running' | 'unhealthy' | 'notRunning';
 
 export const api = {
   listTasks: () => invoke<Task[]>('get_tasks'),
   taskDetail: (id: string) => invoke<TaskDetail>('get_task_detail', { id }),
-  taskView: (id: string, view: string, offset = 0, limit = 4000) =>
+  taskView: (id: string, view: TaskView = DEFAULT_VIEW, offset = 0, limit = DEFAULT_PAGE_LIMIT) =>
     invoke<TaskViewPage>('get_task_view', { id, view, offset, limit }),
   createTask: (args: CreateTaskInput) => invoke<unknown>('create_task', { args }),
   reworkTask: (args: ReworkInput) => invoke<unknown>('rework_task', { args }),

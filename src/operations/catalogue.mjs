@@ -3,26 +3,24 @@
 // handler-facing description, and its read/destructive annotations. Validation
 // and rendering derive from this table so a new operation changes one file.
 import {parseOptionalMaxTokens} from '../tasks/budget.mjs';
-import {parseOptionalEffort} from '../tasks/effort.mjs';
 import fs from 'node:fs';
-import {parseOverride, validateLimits} from '../usage/policy.mjs';
+import {validateLimits} from '../usage/policy.mjs';
 import {safeOffset, safePageLimit, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT} from '../view/page.mjs';
+import {OperationError} from './errors.mjs';
+
+export {OperationError};
 
 export const TASK_VIEWS = ['summary', 'result', 'history', 'usage', 'report', 'workspace', 'diff', 'log'];
 export const PAGINATED_VIEWS = TASK_VIEWS.filter(view => view !== 'summary');
+export const EFFORTS = ['high', 'max'];
+export const WORKSPACE_MODES = ['auto', 'worktree', 'shared'];
+export const DEFAULT_WORKSPACE_MODE = 'auto';
 export const DEFAULT_WAIT_SECONDS = 30;
 export const MAX_WAIT_SECONDS = 86400;
 export const MAX_PROMPT_LENGTH = 100000;
-
-/** A stable error code and HTTP status that adapters can rely on. */
-export class OperationError extends Error {
-  constructor(message, {code = 'INVALID_ARGUMENT', status = 400} = {}) {
-    super(message);
-    this.name = 'OperationError';
-    this.code = code;
-    this.status = status;
-  }
-}
+export const DEFAULT_CLIENT_TIMEOUT_MS = 45000;
+export const MAX_CLIENT_TIMEOUT_MS = 2_147_483_647;
+const WAIT_CLIENT_GRACE_SECONDS = 15;
 
 function plainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -42,13 +40,20 @@ function validateEvidence(value) {
   return value;
 }
 
+function validateEffort(value) {
+  if (typeof value !== 'string' || !EFFORTS.includes(value)) {
+    throw new OperationError(`effort must be one of ${EFFORTS.join(', ')}`);
+  }
+  return value;
+}
+
 const field = (schema, validate = null) => ({schema, validate});
 
 const id = field({type: 'string'});
 const prompt = field({type: 'string'}, validatePrompt);
 const text = field({type: 'string'});
 const maxTokens = field({type: 'integer', minimum: 1}, parseOptionalMaxTokens);
-const effort = field({type: 'string', enum: ['high', 'max']}, parseOptionalEffort);
+const effort = field({type: 'string', enum: EFFORTS}, validateEffort);
 const usageLimits = field({type: 'object', properties: {
   enabled: {type: 'boolean'},
   warnCostCny: {type: 'number', exclusiveMinimum: 0},
@@ -56,7 +61,7 @@ const usageLimits = field({type: 'object', properties: {
   warnRequests: {type: 'integer', minimum: 1},
   blockRequests: {type: 'integer', minimum: 1},
 }, additionalProperties: false}, value => validateLimits(value));
-const workspaceMode = field({type: 'string', enum: ['auto', 'worktree', 'shared'], default: 'auto'});
+const workspaceMode = field({type: 'string', enum: WORKSPACE_MODES, default: DEFAULT_WORKSPACE_MODE});
 const view = field({type: 'string', enum: TASK_VIEWS, default: 'summary'});
 const offset = field({type: 'integer', minimum: 0, default: 0}, value => safeOffset(value));
 const limit = field({type: 'integer', minimum: 1, maximum: MAX_PAGE_LIMIT, default: DEFAULT_PAGE_LIMIT}, value => safePageLimit(value));
@@ -104,6 +109,7 @@ function operation(name, {
   validate = null,
   mcpMaxima = null,
   mcpFields = null,
+  clientTimeout = null,
 } = {}) {
   return {
     name,
@@ -116,6 +122,7 @@ function operation(name, {
     validate,
     mcpMaxima,
     mcpFields,
+    clientTimeout,
   };
 }
 
@@ -157,6 +164,7 @@ export const OPERATIONS = [
     cli: {style: 'wait', command: 'wait'},
     readOnly: true,
     mcpMaxima: {timeoutSeconds: 300},
+    clientTimeout: {field: 'timeoutSeconds', graceSeconds: WAIT_CLIENT_GRACE_SECONDS},
   }),
   operation('research_start', {
     description: 'Fan out one read-only research batch. Every shard gets its own scratch workspace and runs concurrently. Use research_wait, then research_collect once no shard is running. Request and cost limits are disabled by default.',
@@ -189,6 +197,7 @@ export const OPERATIONS = [
     cli: {style: 'wait', command: 'research-wait'},
     readOnly: true,
     mcpMaxima: {timeoutSeconds: 300},
+    clientTimeout: {field: 'timeoutSeconds', graceSeconds: WAIT_CLIENT_GRACE_SECONDS},
   }),
   operation('research_collect', {
     description: 'Write the final research report and return a bounded page. offset/limit default to 0/2000 and max 4000 characters. Refuses while shards are active.',
@@ -295,7 +304,12 @@ export const OPERATIONS = [
     order: ['usageLimits', 'overrideLimits', 'overrideReason', 'maxTokens', 'effort', 'prompt', 'id'],
     cli: {style: 'json', command: 'rework'},
     desktop: true,
-    validate: args => parseOverride(args),
+    validate: args => {
+      if (args.overrideLimits === true &&
+          !(typeof args.overrideReason === 'string' && args.overrideReason.trim())) {
+        throw new OperationError('overrideLimits requires a nonempty overrideReason');
+      }
+    },
   }),
   operation('accept', {
     description: 'Record delegating acceptance evidence and save a durable external report. Returns a bounded summary.',
@@ -459,32 +473,55 @@ function validateValue(descriptor, key, value) {
 }
 
 /**
- * Validate one operation's arguments and apply no defaults. The manager still
- * receives whatever the caller sent; defaults are applied by its handlers.
+ * Validate one operation's arguments, apply declared defaults, and return the
+ * validated copy. `defaults` supplies caller-configured defaults (for example
+ * the manager's workspace mode) that take precedence over schema defaults.
  * Unknown fields and missing required fields are rejected here for every entry.
  */
-export function validateOperation(name, args = {}, {mcp = false} = {}) {
+export function validateOperation(name, args = {}, {mcp = false, defaults = {}} = {}) {
   const spec = operationByName(name);
   if (!spec) throw new OperationError(`Unknown action: ${name}`, {code: 'UNKNOWN_OPERATION', status: 404});
   if (!plainObject(args)) throw new OperationError('Arguments must be an object');
   for (const key of Object.keys(args)) {
     if (!spec.fields[key]) throw new OperationError(`Invalid argument ${key}`);
   }
+  const result = {};
   for (const key of spec.order) {
-    if (args[key] === undefined) continue;
     const descriptor = spec.fields[key];
+    let value = args[key];
+    if (value === undefined) {
+      if (Object.hasOwn(defaults, key) && defaults[key] !== undefined) value = defaults[key];
+      else if (descriptor.schema.default !== undefined) value = descriptor.schema.default;
+    }
+    if (value === undefined) continue;
     const maximum = mcp ? spec.mcpMaxima?.[key] : undefined;
     if (maximum !== undefined) {
-      validateSchema({...descriptor.schema, maximum}, key, args[key]);
+      validateSchema({...descriptor.schema, maximum}, key, value);
     } else {
-      validateValue(descriptor, key, args[key]);
+      validateValue(descriptor, key, value);
     }
+    result[key] = value;
   }
   for (const key of spec.required) {
-    if (args[key] === undefined) throw new OperationError(`Missing argument ${key}`);
+    if (result[key] === undefined) throw new OperationError(`Missing argument ${key}`);
   }
-  if (spec.validate) spec.validate(args);
-  return args;
+  if (spec.validate) spec.validate(result);
+  return result;
+}
+
+/**
+ * Client-side transport deadline for one loopback request. Operations with a
+ * `clientTimeout` rule derive the deadline from their server-side wait field
+ * and grace period; every other call uses the fixed transport timeout.
+ */
+export function clientTimeoutMs(action, args = {}) {
+  const spec = operationByName(action);
+  const rule = spec?.clientTimeout;
+  if (!rule) return DEFAULT_CLIENT_TIMEOUT_MS;
+  const schema = spec.fields[rule.field].schema;
+  const value = args[rule.field] === undefined ? schema.default : args[rule.field];
+  validateSchema(schema, rule.field, value);
+  return Math.min((value + rule.graceSeconds) * 1000, MAX_CLIENT_TIMEOUT_MS);
 }
 
 export function operationForCli(command) {
@@ -539,34 +576,36 @@ function numeric(value, name, {minimum, maximum}) {
   return parsed;
 }
 
-function parseStatusLike(command, rest) {
+/** Parse the optional view and pagination flags declared by a paged operation. */
+function parsePagedFlags(spec, command, rest) {
+  const allowed = Object.keys(spec.fields).filter(name => name !== 'id');
+  const flags = parseFlags(command, rest, allowed);
   const data = {};
-  const flags = parseFlags(command, rest, ['view', 'offset', 'limit']);
-  if (flags.view !== undefined) {
-    const values = TASK_VIEWS;
-    if (!values.includes(flags.view)) throw new OperationError(`view must be one of ${values.join(', ')}`);
-    data.view = flags.view;
-  }
-  if (flags.offset !== undefined) {
-    if (!/^\d+$/.test(flags.offset)) throw new OperationError('offset must be a non-negative integer');
-    const value = Number(flags.offset);
-    if (!Number.isSafeInteger(value)) throw new OperationError('offset must be a non-negative safe integer');
-    data.offset = value;
-  }
-  if (flags.limit !== undefined) {
-    if (!/^\d+$/.test(flags.limit)) throw new OperationError(`limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
-    const value = Number(flags.limit);
-    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_PAGE_LIMIT) {
-      throw new OperationError(`limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
+  for (const name of allowed) {
+    const raw = flags[name];
+    if (raw === undefined) continue;
+    const schema = spec.fields[name].schema;
+    if (schema.type === 'string' && Array.isArray(schema.enum)) {
+      if (!schema.enum.includes(raw)) {
+        throw new OperationError(`${name} must be one of ${schema.enum.join(', ')}`);
+      }
+      data[name] = raw;
+    } else if (schema.type === 'integer') {
+      data[name] = numeric(raw, name, {
+        minimum: schema.minimum ?? 1,
+        maximum: schema.maximum,
+      });
+    } else {
+      throw new OperationError(`Unsupported ${command} option --${name}`);
     }
-    data.limit = value;
   }
   return data;
 }
 
 /**
  * Parse one CLI command from the catalogue. `@file` JSON is accepted for the
- * JSON-style commands. Defaults are not applied here; the manager owns them.
+ * JSON-style commands. The returned data carries only explicit arguments;
+ * validateOperation fills defaults when the manager receives the request.
  */
 export function parseCliOperation(command, argv = []) {
   const spec = operationForCli(command);
@@ -594,9 +633,10 @@ export function parseCliOperation(command, argv = []) {
     const data = {id};
     const flags = parseFlags(command, argv.slice(1), ['timeout']);
     if (flags.timeout !== undefined) {
+      const schema = spec.fields.timeoutSeconds.schema;
       data.timeoutSeconds = numeric(flags.timeout, 'timeout', {
-        minimum: 1,
-        maximum: MAX_WAIT_SECONDS,
+        minimum: schema.minimum ?? 1,
+        maximum: schema.maximum,
       });
     }
     validateOperation(spec.name, data);
@@ -604,7 +644,7 @@ export function parseCliOperation(command, argv = []) {
   }
   if (style === 'status') {
     const id = requireId(spec, command, argv.slice(0, 1));
-    const data = {id, ...parseStatusLike(command, argv.slice(1))};
+    const data = {id, ...parsePagedFlags(spec, command, argv.slice(1))};
     if (spec.entries.cli.requirePagedView &&
         (data.offset !== undefined || data.limit !== undefined) &&
         !PAGINATED_VIEWS.includes(data.view)) {
@@ -615,22 +655,7 @@ export function parseCliOperation(command, argv = []) {
   }
   if (style === 'page') {
     const id = requireId(spec, command, argv.slice(0, 1));
-    const flags = parseFlags(command, argv.slice(1), ['offset', 'limit']);
-    const data = {id};
-    if (flags.offset !== undefined) {
-      if (!/^\d+$/.test(flags.offset)) throw new OperationError('offset must be a non-negative integer');
-      const value = Number(flags.offset);
-      if (!Number.isSafeInteger(value)) throw new OperationError('offset must be a non-negative safe integer');
-      data.offset = value;
-    }
-    if (flags.limit !== undefined) {
-      if (!/^\d+$/.test(flags.limit)) throw new OperationError(`limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
-      const value = Number(flags.limit);
-      if (!Number.isSafeInteger(value) || value < 1 || value > MAX_PAGE_LIMIT) {
-        throw new OperationError(`limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
-      }
-      data.limit = value;
-    }
+    const data = {id, ...parsePagedFlags(spec, command, argv.slice(1))};
     validateOperation(spec.name, data);
     return {command: spec.name, data};
   }
@@ -651,6 +676,6 @@ export function cliHelp() {
     if (!spec.entries.cli) continue;
     lines.push(`${spec.entries.cli.command}: ${spec.description}`);
   }
-  lines.push('MCP: waxwing-mcp or node prototype/mcp.mjs');
+  lines.push('MCP: waxwing-mcp or node src/adapters/mcp.mjs');
   return lines.join('\n');
 }

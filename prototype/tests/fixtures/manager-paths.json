@@ -10,8 +10,8 @@
   "localConfigSource": null,
   "node": "C:/Waxwing-node/node.exe",
   "port": 43187,
-  "managerScript": "C:/Waxwing-backend/prototype/server.mjs",
-  "managerDir": "C:/Waxwing-backend/prototype",
+  "managerScript": "C:/Waxwing-backend/src/server.mjs",
+  "managerDir": "C:/Waxwing-backend/src",
   "managerUrl": "http://127.0.0.1:43187/api",
   "tokenFile": "C:/Waxwing/runtime/server-token"
 }

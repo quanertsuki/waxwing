@@ -28,7 +28,11 @@ function run(cwd, args, options = {}) {
 export function requireGit(cwd, args, label = 'Git command') {
   const result = run(cwd, args);
   if (!result.ok) {
-    throw new Error(`${label} failed: ${result.stderr || result.stdout || 'unknown Git error'}`);
+    const error = new Error(`${label} failed: ${result.stderr || result.stdout || 'unknown Git error'}`);
+    error.code = 'GIT_COMMAND_FAILED';
+    error.stdout = result.stdout;
+    error.stderr = result.stderr;
+    throw error;
   }
   return result.stdout;
 }
@@ -95,7 +99,9 @@ export function gitDiff(cwd) {
 export function createWorktree({repoRoot, worktreePath, branch, baseCommit}) {
   fs.mkdirSync(path.dirname(worktreePath), {recursive: true});
   if (fs.existsSync(worktreePath)) {
-    throw new Error(`WORKTREE_EXISTS: ${worktreePath}`);
+    const error = new Error(`WORKTREE_EXISTS: ${worktreePath}`);
+    error.code = 'WORKTREE_EXISTS';
+    throw error;
   }
   requireGit(
     repoRoot,
@@ -109,7 +115,9 @@ export function removeWorktree({repoRoot, worktreePath}) {
   if (!fs.existsSync(worktreePath)) return {removed: false, reason: 'worktree path is already absent'};
   const status = requireGit(worktreePath, ['status', '--porcelain=v1', '--untracked-files=all'], 'Read worktree status');
   if (status.length > 0) {
-    throw new Error('WORKTREE_DIRTY: worktree has tracked or untracked changes; commit or remove them manually before cleanup');
+    const error = new Error('WORKTREE_DIRTY: worktree has tracked or untracked changes; commit or remove them manually before cleanup');
+    error.code = 'WORKTREE_DIRTY';
+    throw error;
   }
   requireGit(repoRoot, ['worktree', 'remove', worktreePath], 'Remove Git worktree');
   return {removed: true, branchRetained: true};

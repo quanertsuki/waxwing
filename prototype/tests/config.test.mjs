@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {loadConfiguration} from '../config.mjs';
-import {migrateLegacyData} from '../common.mjs';
+import {loadConfiguration} from '../../src/config/load.mjs';
+import {migrateLegacyData} from '../../src/config/data-root.mjs';
 
 const LOCAL_CONFIG_FIXTURE = JSON.parse(
   fs.readFileSync(new URL('./fixtures/local-config-location.json', import.meta.url), 'utf8'),

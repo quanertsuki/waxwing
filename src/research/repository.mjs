@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {deepFreeze} from '../storage/record.mjs';
 import {aggregateBatchStatus} from './state.mjs';
 
 export const BATCH_ID = /^research-[a-f0-9]{12}$/;
@@ -9,9 +10,16 @@ export const ORPHANED_SHARD_ERROR =
   'Research shard was planned but no task was created before restart';
 
 /**
- * Own research batch storage: directories, atomic batch.json saves, loading,
- * and startup reconciliation of shards that a crash left planned without a
- * task. Callers never touch batch files directly.
+ * Own research batch storage with the same rules as TaskRepository:
+ *
+ *   * Every indexed batch is deeply frozen; a change is a new record passed to
+ *     `commit`. `load` can never be edited in place.
+ *   * `commit(batch, {report})` persists batch.json and a prepared report as one
+ *     unit. If the batch write fails, the report is rolled back and neither the
+ *     file nor the index changes. On success the batch carries the report hash.
+ *   * restore reconciles crash-window planned shards by committing a new record
+ *     instead of mutating the stored one.
+ * Callers never touch batch files directly.
  */
 export class ResearchRepository {
   constructor({
@@ -47,11 +55,39 @@ export class ResearchRepository {
     return path.join(this.batchDirectory(batchId), 'shards', `${shardId}.error.txt`);
   }
 
-  save(batch) {
-    batch.updatedAt = this.now();
-    this.batches.set(batch.id, batch);
-    this.atomicJson(this.batchFile(batch.id), batch);
-    return batch;
+  /**
+   * The single batch write path. An optional prepared report transaction is
+   * committed only after batch.json is durable and rolled back if any part of
+   * preparing or writing the record fails.
+   */
+  commit(batch, {report = null} = {}) {
+    if (!batch || typeof batch !== 'object') throw new Error('research batch record is required');
+    if (report && (
+      typeof report.hash !== 'string' ||
+      typeof report.commit !== 'function' ||
+      typeof report.rollback !== 'function'
+    )) {
+      throw new Error('prepared report transaction is required');
+    }
+    let next;
+    try {
+      next = deepFreeze({
+        ...batch,
+        ...(report ? {reportHash: report.hash} : {}),
+        updatedAt: this.now(),
+      });
+      this.atomicJson(this.batchFile(next.id), next);
+    } catch (error) {
+      report?.rollback();
+      throw error;
+    }
+    this.batches.set(next.id, next);
+    if (report) report.commit();
+    return next;
+  }
+
+  save(batch, options) {
+    return this.commit(batch, options);
   }
 
   load(id) {
@@ -59,14 +95,15 @@ export class ResearchRepository {
     const file = this.batchFile(id);
     const batch = JSON.parse(this.files.readFileSync(file, 'utf8'));
     if (batch.id !== id) throw new Error(`Research batch ID mismatch in ${file}`);
-    this.batches.set(id, batch);
-    return batch;
+    const next = deepFreeze(batch);
+    this.batches.set(id, next);
+    return next;
   }
 
   /**
    * Load every stored batch and settle the crash window where a batch was
-   * saved before any shard task existed. Without this, such a batch would wait
-   * forever on planned shards that can never receive a task.
+   * saved before any shard task existed. A dirty batch is committed as a new
+   * record; the stored record is never mutated in place.
    */
   restore() {
     if (!this.files.existsSync(this.batchesDir)) return 0;
@@ -79,20 +116,25 @@ export class ResearchRepository {
         const batch = JSON.parse(this.files.readFileSync(file, 'utf8'));
         if (batch.id !== name) continue;
         let dirty = false;
-        for (const shard of batch.shards ?? []) {
+        const shards = (batch.shards ?? []).map(shard => {
           if (shard.status === 'planned' && !shard.taskId) {
-            shard.status = 'failed';
-            shard.orphaned = true;
-            shard.error = ORPHANED_SHARD_ERROR;
-            shard.resultCaptured = true;
             dirty = true;
+            return {
+              ...shard,
+              status: 'failed',
+              orphaned: true,
+              error: ORPHANED_SHARD_ERROR,
+              resultCaptured: true,
+            };
           }
-        }
+          return shard;
+        });
         if (dirty) {
-          batch.status = aggregateBatchStatus(batch);
-          this.save(batch);
+          const next = {...batch, shards};
+          next.status = aggregateBatchStatus(next);
+          this.commit(next);
         } else {
-          this.batches.set(name, batch);
+          this.batches.set(name, deepFreeze(batch));
         }
         count += 1;
       } catch {

@@ -167,11 +167,12 @@ test('detail normalization is a bounded whitelist and never leaks raw task field
     resultPreview: 'bounded result',
     resultTotalChars: 14,
     reworkBlockedReason: 'runtime stopping',
+    runtime: raw.runtime,
     workspaceMode: 'worktree',
     dataDirectory: '/runs/task',
     report: '/reports/task.md',
   });
-  const detail = normalizeTaskDetail(raw, summary);
+  const detail = normalizeTaskDetail(raw, summary, raw.runtime);
   const serialized = JSON.stringify(detail);
   for (const sentinel of [
     'PROMPT_SENTINEL',

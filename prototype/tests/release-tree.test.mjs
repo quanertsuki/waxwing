@@ -6,12 +6,15 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
   checkReleaseTree,
+  discoverDesktopSources,
   discoverSourceModules,
   findMachineSpecificPath,
+  manifestRequired,
   packagedRequired,
   required,
   walk,
 } from '../../scripts/check-release-tree.mjs';
+import {packageFiles} from '../../scripts/package-files.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.resolve(HERE, '../../src/app.mjs');
@@ -103,7 +106,9 @@ test('an installed package is checked against the subset it ships', () => {
       fs.writeFileSync(target, '');
     }
     assert.ok(!packagedRequired.includes('desktop/src-tauri/src/tasks.rs'));
-    assert.ok(packagedRequired.includes('prototype/manager.mjs'));
+    assert.ok(packagedRequired.includes('src/manager.mjs'));
+    assert.ok(packagedRequired.includes('src/server.mjs'));
+    assert.ok(packagedRequired.includes('src/worker.mjs'));
     const clean = checkReleaseTree({root, releaseFiles: walk(root), packaged: true});
     assert.deepEqual(clean.errors, []);
 
@@ -113,6 +118,41 @@ test('an installed package is checked against the subset it ships', () => {
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }
+});
+
+test('the release tree derives package files from package.json files and exports', () => {
+  const root = path.resolve(HERE, '../..');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const {files, errors} = packageFiles({root});
+  assert.deepEqual(errors, []);
+  for (const expected of [
+    'package.json',
+    'bin/waxwing.mjs',
+    'src/app.mjs',
+    'scripts/package-files.mjs',
+    'examples/providers/local-dsh.json',
+  ]) {
+    assert.ok(files.includes(expected), `package files omit ${expected}`);
+    assert.ok(required.includes(expected), `release tree omits ${expected}`);
+  }
+  for (const target of Object.values(manifest.bin)) {
+    assert.ok(files.includes(target), `package files omit bin target ${target}`);
+  }
+  assert.ok(!files.includes('desktop/src-tauri/src/tasks.rs'));
+  assert.ok(!files.includes('prototype/README.md'));
+});
+
+test('the release tree requires every desktop Rust module', () => {
+  const rustFiles = walk(path.resolve(HERE, '../../desktop/src-tauri/src'))
+    .filter(file => file.endsWith('.rs'))
+    .map(file => `desktop/src-tauri/src/${file}`);
+  assert.ok(rustFiles.includes('desktop/src-tauri/src/contract.rs'));
+  assert.ok(rustFiles.length > 2);
+  for (const file of rustFiles) {
+    assert.ok(required.includes(file), `release tree omits Rust module: ${file}`);
+    assert.ok(discoverDesktopSources().includes(file));
+  }
+  assert.deepEqual(manifestRequired().filter(file => file.startsWith('desktop/')), []);
 });
 
 test('npm command entries point at packaged files without path prefixes', () => {

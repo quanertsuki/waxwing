@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {prototypeResourceFiles} from '../../scripts/prepare-desktop-resources.mjs';
+import {packageFiles} from '../../scripts/package-files.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -22,6 +23,15 @@ test('the repository manifest expands to the current prototype files', () => {
     assert.ok(files.includes(name), `backend must contain prototype/${name}`);
   }
   assert.ok(!files.includes('Cancel-Smoke.mjs'), 'excluded files stay excluded');
+});
+
+test('the desktop backend manifest derives from package files and exports', () => {
+  const {files, errors} = packageFiles({root: ROOT});
+  assert.deepEqual(errors, []);
+  for (const file of ['package.json', 'src/server.mjs', 'prototype/config.json',
+    'prototype/providers/registry.mjs', 'examples/providers/local-dsh.json']) {
+    assert.ok(files.includes(file), `desktop backend must contain ${file}`);
+  }
 });
 
 test('every literal prototype entry in package.json exists on disk', () => {

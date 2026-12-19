@@ -3,10 +3,9 @@
 //! These functions are pure so the HTTP mapping, page bounds, and health
 //! classification can be tested without a running manager.
 
+use crate::contract::{DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, TASK_VIEWS};
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_PAGE_LIMIT: u32 = 2000;
-pub const MAX_PAGE_LIMIT: u32 = 4000;
 const ERROR_DETAIL_MAX_CHARS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,13 +34,33 @@ pub fn error_code(_status: u16, body: &str) -> Option<String> {
         .filter(|code| !code.is_empty())
 }
 
-/// Clamp a requested page limit to the range the manager accepts. Missing or
-/// invalid values fall back to the same default as MCP/CLI.
-pub fn clamp_page_limit(limit: Option<i64>) -> u32 {
+/// Validate a requested task view against the generated catalogue list.
+pub fn validate_task_view(view: &str) -> Result<&str, String> {
+    if TASK_VIEWS.contains(&view) {
+        Ok(view)
+    } else {
+        Err(format!("view must be one of {}", TASK_VIEWS.join(", ")))
+    }
+}
+
+/// Missing offsets start at zero; negative offsets fail like the manager.
+pub fn page_offset(offset: Option<i64>) -> Result<u64, String> {
+    match offset {
+        None => Ok(0),
+        Some(value) if value < 0 => Err("offset must be a non-negative safe integer".to_string()),
+        Some(value) => Ok(value as u64),
+    }
+}
+
+/// Missing limits use the generated default; out-of-range limits fail like the
+/// manager instead of being silently clamped.
+pub fn page_limit(limit: Option<i64>) -> Result<u64, String> {
     match limit {
-        Some(value) if value < 1 => 1,
-        Some(value) => value.min(MAX_PAGE_LIMIT as i64) as u32,
-        None => DEFAULT_PAGE_LIMIT,
+        None => Ok(DEFAULT_PAGE_LIMIT),
+        Some(value) if value < 1 || value as u64 > MAX_PAGE_LIMIT => Err(format!(
+            "limit must be a safe integer between 1 and {MAX_PAGE_LIMIT}"
+        )),
+        Some(value) => Ok(value as u64),
     }
 }
 
@@ -136,13 +155,43 @@ mod tests {
     }
 
     #[test]
-    fn page_limits_are_clamped_to_one_through_four_thousand() {
-        assert_eq!(clamp_page_limit(Some(-1)), 1);
-        assert_eq!(clamp_page_limit(Some(0)), 1);
-        assert_eq!(clamp_page_limit(Some(2000)), 2000);
-        assert_eq!(clamp_page_limit(Some(4000)), 4000);
-        assert_eq!(clamp_page_limit(Some(999999)), 4000);
-        assert_eq!(clamp_page_limit(None), DEFAULT_PAGE_LIMIT);
+    fn page_offset_accepts_zero_and_rejects_negative_values() {
+        assert_eq!(page_offset(None), Ok(0));
+        assert_eq!(page_offset(Some(0)), Ok(0));
+        assert_eq!(page_offset(Some(4000)), Ok(4000));
+        assert_eq!(
+            page_offset(Some(-1)),
+            Err("offset must be a non-negative safe integer".to_string())
+        );
+    }
+
+    #[test]
+    fn page_limits_use_the_generated_bounds_and_reject_out_of_range_values() {
+        assert_eq!(page_limit(None), Ok(DEFAULT_PAGE_LIMIT));
+        assert_eq!(page_limit(Some(1)), Ok(1));
+        assert_eq!(page_limit(Some(MAX_PAGE_LIMIT as i64)), Ok(MAX_PAGE_LIMIT));
+        assert_eq!(
+            page_limit(Some(0)),
+            Err(format!("limit must be a safe integer between 1 and {MAX_PAGE_LIMIT}"))
+        );
+        assert_eq!(
+            page_limit(Some(-1)),
+            Err(format!("limit must be a safe integer between 1 and {MAX_PAGE_LIMIT}"))
+        );
+        assert_eq!(
+            page_limit(Some(MAX_PAGE_LIMIT as i64 + 1)),
+            Err(format!("limit must be a safe integer between 1 and {MAX_PAGE_LIMIT}"))
+        );
+    }
+
+    #[test]
+    fn views_are_validated_against_the_generated_catalogue() {
+        for view in TASK_VIEWS {
+            assert_eq!(validate_task_view(view), Ok(*view));
+        }
+        assert!(validate_task_view("history-typo").is_err());
+        assert!(TASK_VIEWS.contains(&"summary"));
+        assert!(!TASK_VIEWS.contains(&"report-typo"));
     }
 
     #[test]

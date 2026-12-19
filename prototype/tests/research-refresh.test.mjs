@@ -59,7 +59,7 @@ function serviceFor(root, options = {}) {
     batchesDir: path.join(root, 'research'),
     scratchRoot: path.join(root, 'scratch'),
     reportsDir: path.join(root, 'reports'),
-    atomicJson,
+    atomicJson: options.atomicJson ?? atomicJson,
     createTask: async () => ({id: 'task-unused'}),
     shardView: options.shardView ?? (id => viewOf(options.getTask?.(id))),
     closeShard: options.closeShard ?? (async () => true),
@@ -204,6 +204,61 @@ test('cancel stops only unfinished shards and keeps completed evidence collectab
 
   const collected = await service.collect(BATCH);
   assert.match(fs.readFileSync(collected.report, 'utf8'), /usable evidence/);
+});
+
+test('collect commits the report and hash together and restores the old report on failure', async () => {
+  const root = workspaceRoot();
+  let fail = false;
+  const service = serviceFor(root, {
+    getTask: () => task,
+    atomicJson: (file, value) => {
+      if (fail) throw new Error('disk full');
+      atomicJson(file, value);
+    },
+  });
+  writeBatch(service, {
+    ...batchFile([{
+      id: 'shard-one',
+      subject: 'Rollback source',
+      url: null,
+      focus: null,
+      taskId: task.id,
+      taskStatus: 'awaiting_review',
+      status: 'completed',
+      resultCaptured: true,
+      runtimeReleased: true,
+      workspace: null,
+    }]),
+    status: 'completed',
+  });
+  fs.mkdirSync(path.dirname(service.resultFile(BATCH, 'shard-one')), {recursive: true});
+  fs.writeFileSync(service.resultFile(BATCH, 'shard-one'), 'first evidence');
+
+  const first = await service.collect(BATCH, {limit: 4000});
+  const firstReport = fs.readFileSync(first.report, 'utf8');
+  const storedFirst = JSON.parse(fs.readFileSync(service.batchFile(BATCH), 'utf8'));
+  assert.equal(storedFirst.reportHash, first.reportHash);
+  assert.match(firstReport, /first evidence/);
+
+  fs.writeFileSync(service.resultFile(BATCH, 'shard-one'), 'second evidence');
+  fail = true;
+  await assert.rejects(() => service.collect(BATCH, {limit: 4000}), /disk full/);
+  assert.equal(fs.readFileSync(first.report, 'utf8'), firstReport, 'the old report stays readable');
+  assert.equal(
+    JSON.parse(fs.readFileSync(service.batchFile(BATCH), 'utf8')).reportHash,
+    first.reportHash,
+    'the batch still carries the hash of the surviving report',
+  );
+
+  fail = false;
+  const retried = await service.collect(BATCH, {limit: 4000});
+  const secondReport = fs.readFileSync(retried.report, 'utf8');
+  assert.match(secondReport, /second evidence/);
+  assert.notEqual(retried.reportHash, first.reportHash);
+  assert.equal(
+    JSON.parse(fs.readFileSync(service.batchFile(BATCH), 'utf8')).reportHash,
+    retried.reportHash,
+  );
 });
 
 test('concurrent status, wait, and collect share one refresh and one close', async () => {

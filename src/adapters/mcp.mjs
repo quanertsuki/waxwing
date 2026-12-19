@@ -10,6 +10,15 @@ import {OPERATIONS, mcpSchema, validateOperation} from '../operations/catalogue.
 // The reported server version must follow the published manifest, not a copy.
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
+export const PUBLIC_TOOL_PREFIX = 'waxwing_';
+/**
+ * Deprecated 0.1 compatibility alias. The complete ds_* catalogue is retained
+ * through 0.3.x and scheduled for removal in 0.4.0.
+ */
+export const LEGACY_TOOL_PREFIX = 'ds_';
+export const LEGACY_TOOL_REMOVED_IN = '0.4.0';
+const TOOL_PREFIXES = [PUBLIC_TOOL_PREFIX, LEGACY_TOOL_PREFIX];
+
 function catalogueFor(prefix) {
   return OPERATIONS
     .filter(spec => spec.entries.mcp !== false && !spec.entries.humanOnly)
@@ -20,12 +29,7 @@ function catalogueFor(prefix) {
       annotations: {...spec.annotations},
     }));
 }
-// Public names are Waxwing-prefixed. The complete ds_* catalogue remains as a
-// 0.1.x compatibility alias and is scheduled for removal no earlier than 0.2.
-export const catalogue = [
-  ...catalogueFor('waxwing_'),
-  ...catalogueFor('ds_'),
-];
+export const catalogue = TOOL_PREFIXES.flatMap(catalogueFor);
 const output = data => process.stdout.write(JSON.stringify(data) + '\n');
 export async function handle(m, io = {}) {
   const deps = {ensureServer, request, ...io};
@@ -41,7 +45,8 @@ export async function handle(m, io = {}) {
     try {
       const spec = catalogue.find(t => t.name === m.params?.name);
       if (!spec) throw new Error('Unknown tool');
-      const action = spec.name.replace(/^(?:waxwing_|ds_)/, '');
+      const prefix = TOOL_PREFIXES.find(value => spec.name.startsWith(value));
+      const action = spec.name.slice(prefix.length);
       const args = m.params.arguments ?? {};
       validateOperation(action, args, {mcp: true});
       await deps.ensureServer();

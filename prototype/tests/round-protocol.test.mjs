@@ -19,9 +19,15 @@ const ROUND = 'round-01234567-89ab-cdef-0123-456789abcdef';
 function run(extra = {}) {
   return runMessage({
     roundId: ROUND,
-    task: {id: 'task-0123456789ab'},
-    prompt: 'work',
-    maxTokens: 1024,
+    task: {id: 'task-0123456789ab', provider: {name: 'dsh-sdk', type: 'dsh-sdk'}},
+    round: {
+      prompt: 'work',
+      maxTokens: 1024,
+      effort: null,
+      tools: null,
+      budgetFile: null,
+      conversationFile: null,
+    },
     ownerMarker: 'owner',
     ...extra,
   });
@@ -35,7 +41,9 @@ test('run messages carry the protocol version and parse back only when valid', (
   assert.equal(parseRunMessage({...message, protocolVersion: ROUND_PROTOCOL_VERSION + 1}).ok, false);
   assert.match(parseRunMessage({...message, protocolVersion: ROUND_PROTOCOL_VERSION + 1}).reason, /protocol version/);
   assert.equal(parseRunMessage({...message, roundId: 'round-nope'}).ok, false);
-  assert.equal(parseRunMessage({...message, prompt: 3}).ok, false);
+  assert.equal(parseRunMessage({...message, round: {...message.round, prompt: 3}}).ok, false);
+  assert.equal(parseRunMessage({...message, round: {...message.round, maxTokens: 0}}).ok, false);
+  assert.equal(parseRunMessage({...message, task: {id: 'task-0123456789ab'}}).ok, false);
   assert.equal(parseRunMessage({kind: 'ack'}).ok, false);
   assert.throws(() => runMessage({roundId: 'round-nope', task: {}, prompt: 'x'}), /valid roundId/);
 });

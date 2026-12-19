@@ -20,7 +20,7 @@ crate, and Tauri bundle all agree:
 - the "current release is a `x.y.z` preview" line in `README.md` and
   `README.zh-CN.md`
 
-`prototype/mcp.mjs` reads the version from `package.json`, so the MCP
+`src/adapters/mcp.mjs` reads the version from `package.json`, so the MCP
 `serverInfo.version` needs no separate edit. `scripts/package-smoke.mjs` fails
 when the two disagree.
 
@@ -145,7 +145,9 @@ State explicitly:
 - CLI and MCP support Windows and Linux CI; Windows desktop is the first desktop
   target.
 - There is no hosted service, multi-tenancy, Kanban, or WebSocket support.
-- `waxwing_*` is the public MCP namespace; `ds_*` remains through `0.1.x` only.
+- `waxwing_*` is the public MCP namespace; `ds_*` is a deprecated compatibility
+  alias retained through `0.3.x` and removed in `0.4.0`, declared in
+  `src/adapters/mcp.mjs`.
 
 ## 7. Repository settings
 

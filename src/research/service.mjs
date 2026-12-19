@@ -18,29 +18,18 @@ import {
 import {ResearchCapture} from './capture.mjs';
 import {ResearchReport} from './report.mjs';
 import {pollUntilSettled} from '../tasks/wait-loop.mjs';
+import {MAX_PROMPT_LENGTH} from '../operations/catalogue.mjs';
 
-const DEFAULT_WAIT_SECONDS = 30;
-const MAX_WAIT_SECONDS = 86400;
-
-function requireText(value, label, maxLength = 100000) {
+function requireText(value, label, maxLength = MAX_PROMPT_LENGTH) {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
     throw new Error(`${label} must be a nonempty string of at most ${maxLength} characters`);
   }
   return value.trim();
 }
 
-function optionalText(value, label, maxLength = 100000) {
+function optionalText(value, label, maxLength = MAX_PROMPT_LENGTH) {
   if (value === undefined || value === null) return null;
   return requireText(value, label, maxLength);
-}
-
-function waitSeconds(value) {
-  if (value === undefined) return DEFAULT_WAIT_SECONDS;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) ||
-      value < 1 || value > MAX_WAIT_SECONDS) {
-    throw new Error(`timeoutSeconds must be an integer between 1 and ${MAX_WAIT_SECONDS}`);
-  }
-  return value;
 }
 
 function preview(value, limit = 240) {
@@ -247,13 +236,18 @@ export class ResearchBatchService {
       shards: shards.map(shard => ({...shard, status: 'planned', taskId: null, taskStatus: null})),
     };
     this.files.mkdirSync(this.batchDirectory(id), {recursive: true});
-    this.save(batch);
+    const saved = this.repository.commit(batch);
 
-    const results = await Promise.allSettled(batch.shards.map(async shard => {
-      const workspace = this.workspaceFor(batch.id, shard.id);
+    const entries = saved.shards.map(shard => {
+      const workspace = this.workspaceFor(saved.id, shard.id);
+      return {
+        shard,
+        workspace,
+        prompt: researchPrompt({question, commonPrompt, shard}),
+      };
+    });
+    const results = await Promise.allSettled(entries.map(async ({shard, workspace, prompt}) => {
       this.files.mkdirSync(workspace, {recursive: true});
-      shard.workspace = workspace;
-      const prompt = researchPrompt({question, commonPrompt, shard});
       const taskArgs = {
         workspace,
         workspaceMode: 'shared',
@@ -261,27 +255,38 @@ export class ResearchBatchService {
         plan: `Research shard ${shard.id}: ${shard.subject}`,
         criteria,
         kind: 'research',
-        batchId: batch.id,
+        batchId: saved.id,
         shardId: shard.id,
       };
       for (const key of ['provider', 'maxTokens', 'effort']) {
         if (input[key] !== undefined) taskArgs[key] = input[key];
       }
-      const task = await this.createTask(taskArgs);
-      shard.taskId = task.id;
-      shard.taskStatus = task.status;
-      shard.status = 'running';
+      return this.createTask(taskArgs);
     }));
 
-    results.forEach((result, index) => {
+    const nextShards = saved.shards.map((shard, index) => {
+      const result = results[index];
+      const {workspace} = entries[index];
       if (result.status === 'rejected') {
-        batch.shards[index].status = 'failed';
-        batch.shards[index].error = result.reason?.message ?? String(result.reason);
+        return {
+          ...shard,
+          workspace,
+          status: 'failed',
+          error: result.reason?.message ?? String(result.reason),
+        };
       }
+      const task = result.value;
+      return {
+        ...shard,
+        workspace,
+        taskId: task.id,
+        taskStatus: task.status,
+        status: 'running',
+      };
     });
-    batch.status = this.aggregateStatus(batch);
-    this.save(batch);
-    return this.summary(batch);
+    const next = {...saved, shards: nextShards};
+    next.status = this.aggregateStatus(next);
+    return this.summary(this.repository.commit(next));
   }
 
   /**
@@ -300,7 +305,11 @@ export class ResearchBatchService {
 
   async #refresh(batch) {
     let dirty = false;
-    for (const shard of batch.shards) {
+    const working = {
+      ...batch,
+      shards: batch.shards.map(shard => ({...shard})),
+    };
+    for (const shard of working.shards) {
       if (!shard.taskId) continue;
       const view = this.shardView(shard.taskId);
       const transition = shardTransition(shard, view);
@@ -309,11 +318,11 @@ export class ResearchBatchService {
       if (!view) continue;
       if (transition.capture) {
         try {
-          await this.capture.read(batch, shard, view);
+          await this.capture.read(working, shard, view);
           Object.assign(shard, shardCapturePatch(view));
           shard.resultCaptured = true;
           shard.tasksAtCapture = view.status;
-          if (shard.status === 'failed') this.capture.writeError(batch, shard, shard.error);
+          if (shard.status === 'failed') this.capture.writeError(working, shard, shard.error);
           shard.captureError = null;
         } catch (error) {
           // One unreadable or unwritable shard must not fail the whole batch.
@@ -345,19 +354,19 @@ export class ResearchBatchService {
         }
       }
     }
-    const status = this.aggregateStatus(batch);
-    if (batch.status !== status) {
-      batch.status = status;
+    const status = this.aggregateStatus(working);
+    if (working.status !== status) {
+      working.status = status;
       dirty = true;
     }
-    if (dirty) this.save(batch);
+    if (dirty) return this.repository.commit(working);
     return batch;
   }
 
   async status(id) {
     const batch = this.load(id);
-    await this.refresh(batch);
-    return this.summary(batch);
+    const refreshed = await this.refresh(batch);
+    return this.summary(refreshed);
   }
 
   /**
@@ -366,13 +375,13 @@ export class ResearchBatchService {
    * also covers runtime release/finalization changes that do not save a task.
    */
   async wait(id, options = {}) {
-    const timeoutSeconds = waitSeconds(options.timeoutSeconds);
+    const timeoutSeconds = options.timeoutSeconds;
     let latest = null;
     const wait = await pollUntilSettled({
       timeoutSeconds,
       isSettled: async () => {
-        latest = this.load(id);
-        await this.refresh(latest);
+        const loaded = this.load(id);
+        latest = await this.refresh(loaded);
         return !isActiveBatch(latest.status);
       },
       waitForChange: remaining => {
@@ -387,26 +396,41 @@ export class ResearchBatchService {
   }
 
   async cancel(id) {
-    const batch = this.load(id);
+    let batch = this.load(id);
     if (isTerminalBatch(batch.status)) {
       return this.summary(batch);
     }
-    batch.cancelRequested = true;
-    batch.status = 'cancelling';
-    this.save(batch);
+    batch = this.repository.commit({...batch, cancelRequested: true, status: 'cancelling'});
+    const outcomes = new Map();
     await Promise.allSettled(batch.shards.map(async shard => {
       if (!shard.taskId || shard.resultCaptured) return;
       if (typeof this.cancelTask !== 'function') return;
       try {
         await this.cancelTask(shard.taskId);
+        outcomes.set(shard.id, {});
       } catch (error) {
-        shard.error = error.message;
+        outcomes.set(shard.id, {error: error.message});
       }
-      shard.status = 'cancelled';
     }));
-    await this.refresh(batch);
-    batch.status = this.aggregateStatus(batch);
-    this.save(batch);
+    if (outcomes.size > 0) {
+      const shards = batch.shards.map(shard => {
+        const outcome = outcomes.get(shard.id);
+        if (!outcome) return shard;
+        return {
+          ...shard,
+          status: 'cancelled',
+          ...(outcome.error ? {error: outcome.error} : {}),
+        };
+      });
+      const next = {...batch, shards};
+      next.status = this.aggregateStatus(next);
+      batch = this.repository.commit(next);
+    }
+    batch = await this.refresh(batch);
+    const status = this.aggregateStatus(batch);
+    if (batch.status !== status) {
+      batch = this.repository.commit({...batch, status});
+    }
     return this.summary(batch);
   }
 
@@ -415,22 +439,37 @@ export class ResearchBatchService {
   }
 
   async collect(id, options = {}) {
-    const batch = this.load(id);
-    await this.refresh(batch);
+    const loaded = this.load(id);
+    const batch = await this.refresh(loaded);
     const counts = this.counts(batch);
     if (counts.planned + counts.running > 0 || batch.status === 'finalizing') {
       throw new Error(`Research batch is still active: ${counts.running} running, ${counts.planned} planned, ${batch.status === 'finalizing' ? 'finalizing' : 'ready'}`);
     }
-    const collected = this.report.collect(batch, options);
-    if (batch.reportHash !== collected.reportHash) {
-      batch.reportHash = collected.reportHash;
-      this.save(batch);
+    const report = this.report.begin(batch);
+    let page;
+    try {
+      page = report.page(options);
+    } catch (error) {
+      report.rollback();
+      throw error;
     }
+    if (batch.reportHash === report.hash) {
+      report.commit();
+      return {
+        ...this.summary(batch),
+        report: report.file,
+        reportHash: report.hash,
+        ...page,
+      };
+    }
+    // The report file and the batch carrying its hash are one commit: a failed
+    // batch write rolls the report back to its previous contents.
+    const committed = this.repository.commit(batch, {report});
     return {
-      ...this.summary(batch),
-      report: collected.file,
-      reportHash: collected.reportHash,
-      ...collected.page,
+      ...this.summary(committed),
+      report: report.file,
+      reportHash: report.hash,
+      ...page,
     };
   }
 }
@@ -438,6 +477,5 @@ export class ResearchBatchService {
 export {
   BATCH_ID,
   SHARD_ID,
-  MAX_WAIT_SECONDS,
   researchPrompt,
 };

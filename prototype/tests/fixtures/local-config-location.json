@@ -1,5 +1,5 @@
 {
-  "description": "Local override resolution shared by prototype/config.mjs (loadConfiguration) and desktop/src-tauri/src/paths.rs (local_config_location_from_parts). {base} is a fresh temporary directory per case, {home} is {base}/home, {config} is {base}/config, and {cwd} is each side's current directory. Every case pins WAXWING_HOME so neither side can touch the real per-user directory.",
+  "description": "Local override resolution shared by src/config/load.mjs (loadConfiguration) and desktop/src-tauri/src/paths.rs (local_config_location_from_parts). {base} is a fresh temporary directory per case, {home} is {base}/home, {config} is {base}/config, and {cwd} is each side's current directory. Every case pins WAXWING_HOME so neither side can touch the real per-user directory.",
   "cases": [
     {
       "name": "an explicit environment file wins over both existing files",

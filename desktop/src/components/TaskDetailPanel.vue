@@ -119,7 +119,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { api } from '../api';
-import type { ReworkInput, TaskDetail, TaskViewPage } from '../api';
+import type { ReworkInput, TaskDetail, TaskView, TaskViewPage } from '../api';
+import { DEFAULT_PAGE_LIMIT, PAGINATED_VIEWS } from '../contract.generated';
 
 const props = defineProps<{ taskId: string }>();
 const emit = defineEmits<{ close: []; refresh: [] }>();
@@ -130,18 +131,22 @@ const error = ref('');
 const working = ref(false);
 const evidence = ref('');
 const rework = reactive({ prompt: '', maxTokens: '' });
-const activeTab = ref('result');
-const pageLimit = 4000;
+const activeTab = ref<TaskView>('result');
+const pageLimit = DEFAULT_PAGE_LIMIT;
 const page = reactive<TaskViewPage>({ text: '', offset: 0, limit: pageLimit, totalChars: 0, nextOffset: null, complete: true });
 let pollTimer: number | undefined;
 
-const tabs = [
-  { id: 'result', label: '结果' },
-  { id: 'report', label: '报告' },
-  { id: 'workspace', label: '工作区' },
-  { id: 'diff', label: 'Diff' },
-  { id: 'log', label: '日志' },
-];
+const tabLabels: Record<TaskView, string> = {
+  summary: '摘要',
+  result: '结果',
+  history: '历史',
+  usage: '用量',
+  report: '报告',
+  workspace: '工作区',
+  diff: 'Diff',
+  log: '日志',
+};
+const tabs = PAGINATED_VIEWS.map(id => ({ id, label: tabLabels[id] }));
 
 async function loadDetail(initial = false) {
   if (initial) loading.value = true;
@@ -155,7 +160,7 @@ async function loadDetail(initial = false) {
   }
 }
 
-async function loadPage(view = activeTab.value, offset = 0) {
+async function loadPage(view: TaskView = activeTab.value, offset = 0) {
   pageLoading.value = true;
   try {
     const result = await api.taskView(props.taskId, view, offset, pageLimit);
@@ -167,7 +172,7 @@ async function loadPage(view = activeTab.value, offset = 0) {
   }
 }
 
-function selectTab(view: string) {
+function selectTab(view: TaskView) {
   activeTab.value = view;
   loadPage(view, 0);
 }

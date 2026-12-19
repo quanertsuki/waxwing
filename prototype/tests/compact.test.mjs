@@ -9,8 +9,8 @@ import {createFakeWorker} from './fake-worker.mjs';
 import {fileURLToPath} from 'node:url';
 // Isolation MUST be imported before manager.mjs/common.mjs.
 import {REAL_ROOT,TEST_ROOT} from './isolate.mjs';
-import {createManager} from '../manager.mjs';
-import {runtimeContext} from '../common.mjs';
+import {createManager} from '../../src/manager.mjs';
+import {runtimeContext} from '../../src/config/context.mjs';
 const {config,root:ROOT}=runtimeContext();
 
 const samePath=(a,b)=>{const left=path.resolve(a),right=path.resolve(b);return process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;};
@@ -34,24 +34,24 @@ function fakeFork() {
       reply.ready({roundId, ownerMarker: message.ownerMarker});
       reply.ack(roundId);
       const finish = () => {
-        reply.result(roundId, {text: message.prompt.includes('[long]') ? LONG_RESULT : `done:${message.prompt.slice(0, 16)}`});
+        reply.result(roundId, {text: message.round.prompt.includes('[long]') ? LONG_RESULT : `done:${message.round.prompt.slice(0, 16)}`});
         reply.release(roundId);
       };
-      if (message.prompt.includes('[empty]')) {
+      if (message.round.prompt.includes('[empty]')) {
         setImmediate(() => {
           reply.error(roundId, {error: 'fake failure'});
           reply.release(roundId);
         });
         return;
       }
-      if (message.prompt.includes('[long-error]')) {
+      if (message.round.prompt.includes('[long-error]')) {
         setImmediate(() => {
           reply.error(roundId, {error: 'E'.repeat(500) + 'ERROR_TAIL'});
           reply.release(roundId);
         });
         return;
       }
-      if (message.prompt.includes('[slow]')) setTimeout(finish, 400); else setImmediate(finish);
+      if (message.round.prompt.includes('[slow]')) setTimeout(finish, 400); else setImmediate(finish);
     },
   });
 }

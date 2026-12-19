@@ -1,18 +1,4 @@
-import {parseOptionalMaxTokens} from './budget.mjs';
-import {parseOptionalEffort} from './effort.mjs';
-import {canonicalPath} from '../paths/path-utils.mjs';
-
-function plainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function pidText(value) {
-  return Number.isSafeInteger(value) && value > 0 ? ` (PID ${value})` : '';
-}
-
-function pathText(value) {
-  return typeof value === 'string' && value ? ` (${value})` : '';
-}
+import {notFoundError} from '../operations/errors.mjs';
 
 /**
  * Status and closing preconditions for another round. These describe the task
@@ -42,47 +28,34 @@ export function reworkStatusRefusal(task, {closing = false} = {}) {
  * displayed refusal and the action refusal cannot drift. The result carries a
  * record patch; nothing is written until `prepareRun` accepts the round.
  *
- * Continuity without a live Worker. A provider that declares
+ * Continuity without a live Worker. A provider whose round capability declares
  * `sessionContinuity: 'file'` may rework after its Worker exited, because the
  * next Worker reads the task's conversation file. That relaxation needs facts
- * the manager injects per decision: the adapter capability, whether the old
- * process is proven gone, whether it was marked untrusted before it exited,
- * and whether the task's worktree is still its own. A `'process'` provider
- * (the DSH SDK) keeps the original refusal, and a task whose runtime is still
- * alive is never reworked here.
+ * the runtime supplies per decision: whether the old process is proven gone,
+ * whether it was marked untrusted before it exited, and whether the task's
+ * worktree is still its own. A `'process'` provider (the DSH SDK) keeps the
+ * original refusal, and a task whose runtime is still alive is never reworked
+ * here.
  */
 export class TaskRework {
   constructor({
     usage,
-    maxPromptLength = 100000,
+    rounds,
     maxRounds = Infinity,
     isShuttingDown = () => false,
     runtimeFacts = () => ({}),
     workspaceConflict = () => null,
     directory = () => null,
-    parseBudget = parseOptionalMaxTokens,
-    parseEffort = parseOptionalEffort,
-    providerSupportsEffort = () => true,
-    resolveBudget = ({requested, inherited, fallback}) => requested ?? inherited ?? fallback,
-    resolveEffort = ({requested, inherited, fallback}) => requested ?? inherited ?? fallback,
-    defaultEffort = () => null,
   } = {}) {
     if (!usage) throw new Error('usage dependency is required');
+    if (!rounds) throw new Error('rounds dependency is required');
     this.usage = usage;
-    this.maxPromptLength = maxPromptLength;
+    this.rounds = rounds;
     this.maxRounds = typeof maxRounds === 'function' ? maxRounds : () => maxRounds;
     this.isShuttingDown = isShuttingDown;
     this.runtimeFacts = runtimeFacts;
     this.workspaceConflict = workspaceConflict;
     this.directory = directory;
-    this.parseBudget = parseBudget;
-    this.parseEffort = parseEffort;
-    this.providerSupportsEffort = providerSupportsEffort;
-    this.resolveBudget = resolveBudget;
-    this.resolveEffort = resolveEffort;
-    this.defaultEffort = typeof defaultEffort === 'function'
-      ? defaultEffort
-      : () => defaultEffort;
   }
 
   facts(task) {
@@ -108,8 +81,9 @@ export class TaskRework {
       // A file-backed conversation can continue in a freshly spawned Worker;
       // a process-held session cannot. Either way, the old runtime has to be
       // provably gone before this gate passes.
-      const refusal = facts.sessionContinuity === 'file'
-        ? this.#respawnRefusal(facts)
+      const sessionContinuity = this.rounds.capabilitiesFor(task.provider).sessionContinuity;
+      const refusal = sessionContinuity === 'file'
+        ? facts.continuationRefusal
         : `Original runtime is gone; this DSH cannot resume sessionId ${task.sessionId} in a new runtime; create a new task for follow-up work`;
       if (refusal) return refusal;
     }
@@ -152,18 +126,14 @@ export class TaskRework {
       };
     }
 
-    const maxTokens = this.resolveBudget({
+    const maxTokens = this.rounds.resolveBudget({
       requested: validated.requested,
       inherited: task.maxTokens,
-      fallback: undefined,
     });
-    const effort = this.providerSupportsEffort(task.provider)
-      ? this.resolveEffort({
-        requested: validated.requestedEffort,
-        inherited: task.effort,
-        fallback: this.defaultEffort(),
-      })
-      : null;
+    const effort = this.rounds.resolveEffort(task.provider, {
+      requested: validated.requestedEffort,
+      inherited: task.effort,
+    });
 
     // The usage module returns the next record; extract only the fields this
     // round changes so `prepareRun` can apply them inside its single commit.
@@ -171,6 +141,15 @@ export class TaskRework {
     const record = {};
     if (usageResult.requestedLimits) record.usageLimits = usageResult.requestedLimits;
     if (usageResult.overrideAt) record.lastLimitOverride = applied.lastLimitOverride;
+
+    // A file-backed provider with no live Worker starts the next round in a new
+    // process. Runtime.openRound performs the retained-handle replacement.
+    const sessionContinuity = this.rounds.capabilitiesFor(task.provider).sessionContinuity;
+    const respawn = !currentFacts.live && (task.rounds?.length ?? 0) > 0 &&
+      sessionContinuity === 'file';
+    const events = [];
+    if (usageResult.event) events.push({...usageResult.event});
+    if (respawn) events.push({kind: 'runtime_respawned'});
 
     return {
       allowed: true,
@@ -181,92 +160,30 @@ export class TaskRework {
       maxTokens,
       effort,
       record,
-      event: usageResult.event ? {...usageResult.event} : null,
+      events,
       usage: usageResult.usage,
-      // The manager must drop a confirmed-exited handle before openRound, or
-      // the Runtime would reuse the dead Worker instead of spawning one.
-      respawn: !currentFacts.live && (task.rounds?.length ?? 0) > 0 &&
-        currentFacts.sessionContinuity === 'file',
+      respawn,
     };
   }
 
   /**
-   * Refusals specific to continuing a file-backed conversation in a new
-   * Worker. `facts.continuation` is the manager's evidence about the old
-   * runtime; anything it cannot prove keeps the task resumable only as a new
-   * task. The order is: an untrusted verdict, an unverified residual process,
-   * an alive process, an unconfirmed exit, and finally the worktree.
-   */
-  #respawnRefusal(facts) {
-    const continuation = facts.continuation ?? {};
-    if (continuation.unreworkableReason) return continuation.unreworkableReason;
-    if (continuation.manualActionRequired) {
-      return `The old runtime is unverified${pidText(continuation.pid)}; resolve that process manually before reworking this task`;
-    }
-    const identity = continuation.identity;
-    if (identity?.alive === true) {
-      const known = Number.isSafeInteger(identity.actual?.pid) ? identity.actual.pid
-        : Number.isSafeInteger(continuation.pid) ? continuation.pid : null;
-      if (identity.verified === true) {
-        return `The original runtime is still running${pidText(known)}; close it before reworking this task`;
-      }
-      return `Cannot confirm the original runtime exited: ${known ? `PID ${known} is running` : 'the recorded PID is running'} but its identity could not be verified; create a new task or resolve that process manually`;
-    }
-    if (continuation.exitConfirmed !== true) {
-      return 'Cannot confirm the original runtime exited (no verifiable runtime record); create a new task for follow-up work';
-    }
-    return this.#leaseRefusal(continuation.lease);
-  }
-
-  /**
-   * An isolated task's worktree has to still be this task's own checkout. A
-   * dirty worktree is expected (it holds the task's uncommitted work), but a
-   * removed path, a different Git root, or another branch means a new Worker
-   * would write somewhere the task no longer owns.
-   */
-  #leaseRefusal(lease) {
-    if (!lease || lease.mode !== 'worktree') return null;
-    if (lease.missing || lease.status === 'removed') {
-      return `The task's worktree is gone${pathText(lease.expectedRoot)}; create a new task for follow-up work`;
-    }
-    if (lease.rootError || !lease.root || !lease.branch) {
-      return `The task's worktree could not be verified as this task's checkout${pathText(lease.expectedRoot)}; create a new task for follow-up work`;
-    }
-    if (lease.expectedRoot && canonicalPath(lease.root) !== canonicalPath(lease.expectedRoot)) {
-      return `The task's worktree is no longer this task's checkout${pathText(lease.root)}; create a new task for follow-up work`;
-    }
-    if (lease.expectedBranch && lease.branch !== lease.expectedBranch) {
-      return `The task's worktree is on branch ${lease.branch} instead of ${lease.expectedBranch}; create a new task for follow-up work`;
-    }
-    return null;
-  }
-
-  /**
-   * Parse every request-local field before metrics or any task mutation. The
-   * order matches the compatible create/rework interface: limits, budget,
-   * effort/provider, then prompt.
+   * Read request-local fields after the operation catalogue has validated
+   * them. Provider capability checks still run before metrics or writes.
    */
   #validate(task, request) {
-    if (!task) throw new Error('Unknown task');
-    if (!plainObject(request)) throw new Error('Arguments must be an object');
+    if (!task) throw notFoundError('Unknown task');
     const inputs = this.usage.reworkInputs(task, request);
-    const requested = this.parseBudget(request.maxTokens);
-    const requestedEffort = this.parseEffort(request.effort);
-    if (requestedEffort !== undefined && !this.providerSupportsEffort(task.provider)) {
-      throw new Error(`effort is not supported by provider "${task.provider?.name ?? 'unknown'}" (${task.provider?.type ?? 'unknown'})`);
+    const requested = request.maxTokens;
+    const requestedEffort = request.effort;
+    if (requestedEffort !== undefined) {
+      // Rejects an effort the provider does not support before metrics or writes.
+      this.rounds.resolveEffort(task.provider, {requested: requestedEffort});
     }
     return {
       inputs,
       requested,
       requestedEffort,
-      prompt: this.#prompt(request.prompt),
+      prompt: request.prompt,
     };
-  }
-
-  #prompt(value) {
-    if (typeof value !== 'string' || !value.trim() || value.length > this.maxPromptLength) {
-      throw new Error(`Nonempty prompt required (max ${this.maxPromptLength} characters)`);
-    }
-    return value;
   }
 }

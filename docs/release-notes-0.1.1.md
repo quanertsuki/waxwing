@@ -59,14 +59,15 @@ Get-Content .\SHA256SUMS
 - The Windows executable is unsigned and may trigger Microsoft SmartScreen.
 - Version 0.1 has no code signing, hosted service, multi-tenancy, Kanban, or
   WebSocket support.
-- `waxwing_*` is the public MCP tool namespace. `ds_*` remains as a
-  compatibility alias through `0.1.x`.
+- `waxwing_*` is the public MCP tool namespace. `ds_*` is a deprecated
+  compatibility alias retained through `0.3.x` and removed in `0.4.0`.
 
 ## Compatibility
 
-- `DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` remain supported environment-variable
-  aliases.
-- `prototype/` entry points remain available through `0.1.x`.
+- `DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` are deprecated environment-variable
+  aliases retained through `0.3.x` and removed in `0.4.0`.
+- `prototype/` entry points are deprecated compatibility forwarders retained
+  through `0.3.x` and removed in `0.4.0`.
 - A legacy runtime session ID cannot be resumed by a fresh Manager process.
 - `WAXWING_RESEARCH_ROOT` moves per-shard research scratch workspaces away from
   the per-user state directory.

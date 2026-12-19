@@ -1,14 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {notFoundError} from '../operations/errors.mjs';
+import {deepFreeze} from '../storage/record.mjs';
 
 const TASK_ID = /^task-[a-f0-9]{12}$/;
-
-/** Records are immutable once indexed, including nested rounds and leases. */
-function deepFreeze(value) {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const item of Array.isArray(value) ? value : Object.values(value)) deepFreeze(item);
-  return Object.freeze(value);
-}
 
 /**
  * Own the in-memory task index, task.json persistence, and the event journal.
@@ -47,7 +42,7 @@ export class TaskRepository {
 
   get(id) {
     const task = this.peek(id);
-    if (!task) throw new Error('Unknown task');
+    if (!task) throw notFoundError('Unknown task');
     return task;
   }
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {assertMaxTokens,parseOptionalMaxTokens,resolveRoundBudget,writeRoundBudget,readRoundBudget,budgetFileFor} from '../budget.mjs';
+import {assertMaxTokens,parseOptionalMaxTokens,resolveRoundBudget,writeRoundBudget,readRoundBudget,budgetFileFor} from '../../src/tasks/budget.mjs';
 
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 const dir=path.join(HERE,'.tmp','budget');

@@ -14,6 +14,8 @@
 // forking). No filesystem, Git, acceptance, usage, or Provider discovery code
 // belongs here.
 import {randomUUID} from 'node:crypto';
+import fs from 'node:fs';
+import {atomicJson as writeAtomicJson} from '../storage/durable-file.mjs';
 import {
   DEFAULT_ACK_TIMEOUT_MS,
   HEARTBEAT_STALE_MS,
@@ -24,7 +26,9 @@ import {
   runMessage,
   validateMessage,
 } from './protocol.mjs';
+import {runtimeSnapshot} from './snapshot.mjs';
 import {RuntimeSettlement} from './settlement.mjs';
+import {conflictError} from '../operations/errors.mjs';
 
 /**
  * Resolve the configured round timers into one value object. The Runtime module,
@@ -47,6 +51,7 @@ export function roundTimeouts(source = {}) {
 }
 
 const ACTIVE_EVENT_PHASES = new Set(['running', 'awaiting_ack']);
+const RECOVERABLE_STATUSES = new Set(['running', 'stopping']);
 const DEFAULT_HEARTBEAT_CHECK_MS = 5_000;
 const DEFAULT_EXIT_TIMEOUT_MS = 14_000;
 const FORCE_EXIT_TIMEOUT_MS = 5_000;
@@ -101,29 +106,43 @@ function waitForRecordExit(record, timeoutMs) {
  * Hooks the manager (or a test double) implements:
  *   spawn({task, ownerMarker}) -> process handle        (required on first round)
  *   latest(id) -> task record | null                    (required)
- *   event({task, payload})                              (optional)
- *   save({task})                                        (optional)
+ *   commit({task, payload})                             (required; one write)
  *   transition({task, action}) -> task                   (required for terminal/exit)
- *   persist({task, rec, extra})                          (optional; runtime.json)
  *   log({task, rec, chunk})                              (optional)
- *   untrusted({id, detail})                              (optional)
+ *   untrusted({id, detail})                              (optional observer)
+ *   kill(handle)                                         (required for forceExit)
  *   terminal({task, rec, message})                       (result|error policy)
  *   terminalMissing({task, rec, message})                (released without terminal)
  *   workerBusy({task, rec, message})
  *   released({task, rec, fallback})                      (next-round handoff)
  *   ackTimeout({task, rec, roundId, timeoutMs})
  *   roundTimeout({rec, roundId, timeoutMs})
+ *
+ * The Runtime also owns runtime.json: `recordFile(id)` names the file and
+ * `atomicJson`/`files` are injectable I/O. Callers only receive deeply frozen
+ * snapshots through `facts`, `snapshot`, and `readPersisted`.
  */
 export class Runtime {
+  #records;
+  #closeErrors;
+  #persisted;
+
   constructor(hooks = {}, options = {}) {
+    if (typeof hooks.commit !== 'function') throw new Error('commit hook is required');
     this.hooks = hooks;
     // Process failures are projected through the same settlement rules the
     // manager uses for every other runtime fact.
     this.settlement = options.settlement ?? new RuntimeSettlement();
-    this.records = new Map();
+    this.now = options.now ?? (() => new Date().toISOString());
+    this.recordFile = options.recordFile ?? null;
+    this.atomicJson = options.atomicJson ?? writeAtomicJson;
+    this.files = options.files ?? fs;
+    this.verifyIdentity = options.verifyIdentity ?? null;
+    this.#records = new Map();
+    this.#persisted = new Map();
     // A worker can report a close error and exit immediately; keep that fact
     // until the close transaction has persisted its outcome.
-    this.closeErrors = new Map();
+    this.#closeErrors = new Map();
   }
 
   // --- identity state --------------------------------------------------------
@@ -132,40 +151,165 @@ export class Runtime {
    * already exited. The handle outlives the exit so a failed final save can be
    * retried; only `forget` removes it.
    */
-  has(id) { return this.records.has(id); }
-  get(id) { return this.records.get(id) ?? null; }
+  has(id) { return this.#records.has(id); }
+  /**
+   * Read-only snapshot of the retained runtime, or null when no handle is held.
+   * The mutable record, process handle, and timers stay inside this module.
+   */
+  facts(id) {
+    const rec = this.#records.get(id);
+    if (!rec) return null;
+    return Object.freeze({
+      held: true,
+      live: rec.phase !== 'exited',
+      phase: rec.phase,
+      closing: Boolean(rec.closing),
+      exitConfirmed: rec.phase === 'exited',
+      unreworkableReason: rec.unreworkableReason ?? null,
+      pid: rec.w?.pid ?? null,
+      roundId: rec.roundId,
+      health: rec.health,
+    });
+  }
+
+  /**
+   * Read-only view of one task's runtime: the retained handle when present,
+   * otherwise runtime.json, and finally a legacy task.runtime copy. Every
+   * result is deeply frozen and consumers never mutate runtime state.
+   */
+  snapshot(id, task = null) {
+    const rec = this.#records.get(id);
+    if (rec) {
+      const persisted = this.#persisted.get(id) ?? {};
+      return runtimeSnapshot({
+        ...persisted,
+        taskId: rec.id,
+        pid: rec.w?.pid ?? null,
+        ownerMarker: rec.ownerMarker,
+        startedAt: rec.startedAt,
+        roundId: rec.roundId,
+        phase: rec.phase,
+        health: rec.health,
+        lastHeartbeatAt: rec.lastHeartbeatAt
+          ? new Date(rec.lastHeartbeatAt).toISOString()
+          : null,
+        unreworkableReason: rec.unreworkableReason ?? null,
+      });
+    }
+    return this.readPersisted(id, task?.runtime ?? null);
+  }
+
+  /** The persisted runtime record, or null when no readable record exists. */
+  readPersisted(id, legacy = null) {
+    if (this.#persisted.has(id)) return this.#persisted.get(id);
+    if (this.recordFile) {
+      try {
+        const parsed = JSON.parse(this.files.readFileSync(this.recordFile(id), 'utf8'));
+        const snapshot = runtimeSnapshot(parsed);
+        if (snapshot) {
+          this.#persisted.set(id, snapshot);
+          return snapshot;
+        }
+      } catch {
+        // A missing or damaged runtime file falls back to the legacy record.
+      }
+    }
+    return runtimeSnapshot(legacy);
+  }
+
+  /** Persist a recovery projection; runtime.json writes stay inside Runtime. */
+  persistRecovered(record) {
+    if (!record || typeof record !== 'object' || typeof record.taskId !== 'string') {
+      throw new Error('runtime record is required');
+    }
+    const snapshot = runtimeSnapshot(record);
+    if (this.recordFile) this.atomicJson(this.recordFile(record.taskId), snapshot);
+    this.#persisted.set(record.taskId, snapshot);
+    return snapshot;
+  }
+
+  /**
+   * Apply restart recovery to one restored task: load runtime.json (or a
+   * legacy task.runtime record), verify the recorded process, project the
+   * settlement outcome, and persist the recovered runtime before returning the
+   * next task record.
+   */
+  recover(task, {verifyIdentity = this.verifyIdentity} = {}) {
+    if (!task || typeof task !== 'object') throw new Error('task record is required');
+    if (!RECOVERABLE_STATUSES.has(task.status)) return task;
+    const record = this.readPersisted(task.id, task.runtime ?? null);
+    if (!record) {
+      const base = {...task};
+      delete base.runtime;
+      return {
+        ...base,
+        status: 'failed',
+        error: 'Manager restarted; the old runtime is no longer reusable, so inspect the workspace and create a new task for follow-up work',
+      };
+    }
+    if (typeof verifyIdentity !== 'function') {
+      throw new Error('verifyIdentity dependency is required for runtime recovery');
+    }
+    const outcome = this.settlement.recover({
+      task,
+      runtime: record,
+      identity: verifyIdentity(record),
+    });
+    if (outcome.decision === 'not-recoverable') return outcome.task;
+    try {
+      this.persistRecovered(outcome.runtime);
+    } catch {
+      // The task projection is still committed; a failed runtime write must
+      // not prevent the rest of the manager from loading.
+    }
+    return outcome.task;
+  }
   /** Every retained handle, exited-but-unforgotten ones included. */
-  ids() { return [...this.records.keys()]; }
+  ids() { return [...this.#records.keys()]; }
   /**
    * True only while the owned process has not been observed to exit. Callers
    * that mean "a Worker is (or may be) writing" use this instead of `has`.
    */
   isLive(id) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     return Boolean(rec) && rec.phase !== 'exited';
   }
   /** Ids of processes that have not been observed to exit. */
-  liveIds() { return [...this.records.values()].filter(rec => rec.phase !== 'exited').map(rec => rec.id); }
+  liveIds() { return [...this.#records.values()].filter(rec => rec.phase !== 'exited').map(rec => rec.id); }
   /** Drop an owned handle once its exit is demonstrably confirmed. */
   forget(id) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     if (rec && recordHasExited(rec)) {
-      this.records.delete(id);
-      this.closeErrors.delete(id);
+      this.#records.delete(id);
+      this.#closeErrors.delete(id);
       return true;
     }
     if (!rec) {
-      this.closeErrors.delete(id);
+      this.#closeErrors.delete(id);
       return false;
     }
     return false;
   }
-  unreworkableReason(id) { return this.records.get(id)?.unreworkableReason ?? null; }
+  unreworkableReason(id) { return this.#records.get(id)?.unreworkableReason ?? null; }
+  /**
+   * Mark a retained runtime untrusted and persist the verdict immediately, so
+   * a restart cannot lose it with the handle. The first reason wins.
+   */
+  markUntrusted(id, detail) {
+    const rec = this.#records.get(id);
+    if (!rec || rec.unreworkableReason) return false;
+    rec.unreworkableReason = `Runtime ${detail}; the old session state is untrusted and cannot be reworked; create a new task for follow-up work`;
+    const task = this.hooks.latest?.(id);
+    if (task) {
+      try { this.persist(task, rec); } catch {}
+    }
+    return true;
+  }
 
   createRoundId() { return createRoundId(); }
 
   deferFallback(id, payload) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     if (rec) rec.pendingFallback = payload;
     return rec;
   }
@@ -183,12 +327,21 @@ export class Runtime {
   }
 
   hasExited(value) { return recordHasExited(this.#rec(value)); }
+  /** Force-exit the owned process through the handle this module retained. */
+  async forceExit(id) {
+    const rec = this.#records.get(id);
+    if (!rec) throw new Error(`Task ${id} has no owned runtime handle to force-exit`);
+    if (typeof this.hooks.kill !== 'function') {
+      throw new Error('kill hook is required to force runtime exit');
+    }
+    await this.hooks.kill(rec.w);
+  }
 
-  isClosing(id) { return Boolean(this.records.get(id)?.closing); }
+  isClosing(id) { return Boolean(this.#records.get(id)?.closing); }
 
   /** Mark a close in flight and stop watching the round. False when already closing. */
   beginClose(id) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     if (!rec || rec.closing) return false;
     rec.closing = true;
     this.clearMonitors(rec);
@@ -200,7 +353,7 @@ export class Runtime {
    * so the caller can retry instead of being stuck behind `Already stopping`.
    */
   abortClose(id) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     if (!rec || !rec.closing) return false;
     rec.closing = false;
     return true;
@@ -208,7 +361,7 @@ export class Runtime {
 
   /** Ask the owned process to close. Returns the error when the request cannot be sent. */
   sendClose(id) {
-    const rec = this.records.get(id);
+    const rec = this.#records.get(id);
     if (!rec) return null;
     try {
       if (rec.w.connected) rec.w.send(closeMessage());
@@ -216,14 +369,14 @@ export class Runtime {
     } catch (error) {
       const detail = `close request failed: ${error.message}`;
       rec.closeError = rec.closeError ?? detail;
-      this.closeErrors.set(id, rec.closeError);
+      this.#closeErrors.set(id, rec.closeError);
       return error;
     }
   }
 
   /** Survives process exit so a late or final close error is never lost. */
   closeError(id) {
-    return this.closeErrors.get(id) ?? this.records.get(id)?.closeError ?? null;
+    return this.#closeErrors.get(id) ?? this.#records.get(id)?.closeError ?? null;
   }
 
   // --- round lifecycle -------------------------------------------------------
@@ -233,8 +386,7 @@ export class Runtime {
     rec.health = health;
     const next = {...task, runtimeHealth: health};
     try {
-      const runtime = this.persist(next, rec, detail ? {healthDetail: detail} : {});
-      if (runtime) next.runtime = runtime;
+      this.persist(next, rec, detail ? {healthDetail: detail} : {});
     } catch {}
     this.#commit(next, {kind: 'runtime_health', health, detail});
   }
@@ -244,12 +396,15 @@ export class Runtime {
    * listeners on first use, arm every timer, then send the run message. A
    * synchronous send failure clears the monitors, marks the runtime untrusted,
    * and rethrows so the caller can record a traceable startup failure.
-   * @returns {{rec: object, roundId: string}}
+   * @returns {{roundId: string}}
    */
   openRound(task, options = {}) {
     const roundId = options.roundId ?? this.createRoundId();
     if (!isRoundId(roundId)) throw new Error('A valid roundId is required');
-    let rec = this.records.get(task.id);
+    // A respawning round replaces an exited handle before anything is sent:
+    // reusing it would address the dead Worker instead of a fresh one.
+    if (options.respawn === true) this.prepareRespawn(task.id);
+    let rec = this.#records.get(task.id);
     if (!rec) {
       const ownerMarker = randomUUID();
       const handle = this.hooks.spawn({task, ownerMarker});
@@ -276,21 +431,32 @@ export class Runtime {
     const message = runMessage({
       roundId,
       task,
-      prompt: options.prompt,
-      maxTokens: options.maxTokens,
-      effort: options.effort ?? null,
+      round: options.round,
       ownerMarker: rec.ownerMarker,
-      budgetFile: options.budgetFile,
-      conversationFile: options.conversationFile,
     });
     try {
       rec.w.send(message);
     } catch (error) {
       this.clearMonitors(rec);
+      this.markUntrusted(task.id, 'IPC send failure');
       this.hooks.untrusted?.({id: task.id, detail: 'IPC send failure'});
       throw error;
     }
-    return {rec, roundId};
+    return {roundId};
+  }
+
+  /**
+   * Drop the retained handle of an exited runtime so a file-backed task can
+   * start a new round in a fresh Worker. A live or unconfirmed handle is a
+   * conflict: respawning must never release a workspace lock that is still held.
+   */
+  prepareRespawn(id) {
+    const retained = this.#records.get(id);
+    if (!retained) return false;
+    if (retained.phase !== 'exited' || !recordHasExited(retained)) {
+      throw conflictError(`Task ${id} cannot respawn while its retained runtime is live or its exit is unconfirmed`);
+    }
+    return this.forget(id);
   }
 
   /** Register a freshly spawned handle and start listening for its messages. */
@@ -317,12 +483,11 @@ export class Runtime {
       rejectedRound: false,
       identityVerified: false,
     };
-    this.records.set(task.id, rec);
-    this.closeErrors.delete(task.id);
+    this.#records.set(task.id, rec);
+    this.#closeErrors.delete(task.id);
     const next = {...task, runtimeHealth: rec.health};
     try {
-      const runtime = this.persist(next, rec);
-      if (runtime) next.runtime = runtime;
+      this.persist(next, rec);
     } catch {}
     this.#commit(next);
     for (const stream of [handle.stdout, handle.stderr]) {
@@ -342,7 +507,7 @@ export class Runtime {
   onMessage(taskId, msg) {
     const task = this.hooks.latest?.(taskId);
     if (!task || !msg) return;
-    const rec = this.records.get(taskId);
+    const rec = this.#records.get(taskId);
     if (!rec) return;
 
     const checked = validateMessage(msg);
@@ -369,12 +534,11 @@ export class Runtime {
       rec.identityVerified = identityVerified;
       const next = {...task, runtimeReady: true};
       try {
-        const runtime = this.persist(next, rec, {
+        this.persist(next, rec, {
           workerPid: msg.pid ?? rec.w.pid ?? null,
           workerStartedAt: msg.startedAt ?? null,
           identityVerified,
         });
-        if (runtime) next.runtime = runtime;
       } catch {}
       this.#commit(next);
       return;
@@ -440,7 +604,7 @@ export class Runtime {
 
     if (msg.kind === 'close_error') {
       rec.closeError = msg.error;
-      this.closeErrors.set(taskId, msg.error);
+      this.#closeErrors.set(taskId, msg.error);
     }
 
     if (msg.kind === 'result' || msg.kind === 'error') {
@@ -487,8 +651,7 @@ export class Runtime {
       rec.health = 'idle';
       const next = {...released, runtimeHealth: 'idle'};
       try {
-        const runtime = this.persist(next, rec);
-        if (runtime) next.runtime = runtime;
+        this.persist(next, rec);
       } catch {}
       this.#commit(next, {kind: 'round_released', roundId: msg.roundId});
       // Releasing the gate is what lets a queued rework or Provider fallback
@@ -502,23 +665,22 @@ export class Runtime {
   }
 
   onProcessError(taskId, error) {
-    const rec = this.records.get(taskId);
+    const rec = this.#records.get(taskId);
     if (!rec) return;
+    this.markUntrusted(taskId, 'process error');
     this.hooks.untrusted?.({id: taskId, detail: 'process error'});
     this.clearMonitors(rec);
     rec.phase = 'exited';
     settleRecordRelease(rec, false);
     const task = this.hooks.latest?.(taskId);
     if (!task) return;
-    let runtime = null;
-    try { runtime = this.persist(task, rec, {exitReason: `Task ${taskId} worker error: ${error.message}`}); } catch {}
+    try { this.persist(task, rec, {exitReason: `Task ${taskId} worker error: ${error.message}`}); } catch {}
     const outcome = this.settlement.processError({task, error});
-    if (runtime) outcome.task = {...outcome.task, runtime};
     this.#settle(outcome);
   }
 
   onProcessExit(taskId, code) {
-    const rec = this.records.get(taskId);
+    const rec = this.#records.get(taskId);
     if (!rec) return;
     this.clearMonitors(rec);
     rec.phase = 'exited';
@@ -528,17 +690,15 @@ export class Runtime {
     // The handle stays until `forget`: a terminal record that failed to save
     // must still find a retryable `stopping` task. `isLive` reports the exit.
     const task = this.hooks.latest?.(taskId);
-    let runtime = null;
-    try { if (task) runtime = this.persist(task, rec, {exitCode: code}); } catch {}
+    try { if (task) this.persist(task, rec, {exitCode: code}); } catch {}
     if (!task) return;
     const outcome = this.settlement.processExited({task, code});
-    if (runtime) outcome.task = {...outcome.task, runtime};
     this.#settle(outcome);
   }
 
   // --- internals -------------------------------------------------------------
   #rec(value) {
-    if (typeof value === 'string') return this.records.get(value) ?? null;
+    if (typeof value === 'string') return this.#records.get(value) ?? null;
     return value ?? null;
   }
 
@@ -548,22 +708,36 @@ export class Runtime {
   }
 
   /**
-   * One write for the task record and its event. `commit` is the manager's
-   * single path; the older event/save pair remains only for test doubles.
+   * One write for the task record and its event through the manager's commit
+   * hook. Settlement callbacks may run inside worker event handlers, so a
+   * persistence failure is observed through the manager's own state.
    */
   #commit(task, payload = null) {
     try {
-      if (typeof this.hooks.commit === 'function') {
-        this.hooks.commit({task, payload});
-        return;
-      }
-      if (payload) this.hooks.event?.({task, payload});
-      this.hooks.save?.({task});
+      this.hooks.commit({task, payload});
     } catch {}
   }
 
-  persist(task, rec, extra) {
-    return this.hooks.persist?.({task, rec, extra});
+  persist(task, rec, extra = {}) {
+    const record = {
+      taskId: rec.id,
+      pid: rec.w?.pid ?? null,
+      ownerMarker: rec.ownerMarker,
+      startedAt: rec.startedAt,
+      roundId: rec.roundId,
+      phase: rec.phase,
+      health: rec.health,
+      lastHeartbeatAt: rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt).toISOString() : null,
+      // A reason recorded before the exit must outlive the process, so a
+      // restart can still refuse to reuse an untrusted old session.
+      unreworkableReason: rec.unreworkableReason ?? null,
+      updatedAt: this.now(),
+      ...extra,
+    };
+    const snapshot = runtimeSnapshot(record);
+    if (this.recordFile) this.atomicJson(this.recordFile(rec.id), snapshot);
+    this.#persisted.set(rec.id, snapshot);
+    return snapshot;
   }
 
   noteIgnored(task, rec, msg, reason) {

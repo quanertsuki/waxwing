@@ -1,221 +1,11 @@
+use crate::contract::{Task, TaskDetail};
 use crate::manager;
 use crate::paths;
-use crate::transport::{clamp_page_limit, ManagerHealth};
-use serde::{Deserialize, Serialize};
+use crate::transport::{page_limit, page_offset, validate_task_view, ManagerHealth};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskUsage {
-    pub requests: usize,
-    #[serde(default)]
-    pub available: Option<bool>,
-    #[serde(default)]
-    pub input_tokens: Option<u64>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
-    #[serde(default)]
-    pub estimated_cost_cny: Option<f64>,
-    #[serde(default)]
-    pub cost_complete: bool,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Task {
-    pub id: String,
-    pub status: String,
-    #[serde(default)]
-    pub status_label: Option<String>,
-    pub round_count: usize,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    pub workspace: String,
-    #[serde(default)]
-    pub source_workspace: Option<String>,
-    #[serde(default)]
-    pub workspace_mode: Option<String>,
-    #[serde(default)]
-    pub workspace_label: Option<String>,
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub base_commit: Option<String>,
-    #[serde(default)]
-    pub runtime_health: Option<String>,
-    #[serde(default)]
-    pub cleanup_authorized: Option<bool>,
-    pub summary: String,
-    #[serde(default)]
-    pub summary_truncated: bool,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub error_truncated: bool,
-    pub live: bool,
-    pub accepted: bool,
-    #[serde(default)]
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub last_round: Option<u32>,
-    #[serde(default)]
-    pub max_tokens: Option<u64>,
-    #[serde(default)]
-    pub usage: Option<TaskUsage>,
-    #[serde(default)]
-    pub created_at: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub batch_id: Option<String>,
-    #[serde(default)]
-    pub shard_id: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskRound {
-    pub number: u32,
-    #[serde(default)]
-    pub round_id: Option<String>,
-    #[serde(default)]
-    pub started_at: Option<String>,
-    #[serde(default)]
-    pub finished_at: Option<String>,
-    #[serde(default)]
-    pub max_tokens: Option<u64>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskRuntime {
-    #[serde(default)]
-    pub pid: Option<u32>,
-    #[serde(default)]
-    pub manual_action_required: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskDetailUsage {
-    #[serde(default)]
-    pub available: Option<bool>,
-    #[serde(default)]
-    pub requests: Option<usize>,
-    #[serde(default)]
-    pub input_tokens: Option<u64>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
-    #[serde(default)]
-    pub estimated_cost_cny: Option<f64>,
-    #[serde(default)]
-    pub cost_complete: Option<bool>,
-    #[serde(default)]
-    pub limit_state: Option<String>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskDetail {
-    pub id: String,
-    pub status: String,
-    #[serde(default)]
-    pub status_label: Option<String>,
-    #[serde(default)]
-    pub round_count: usize,
-    #[serde(default)]
-    pub round_id: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    pub workspace: String,
-    #[serde(default)]
-    pub source_workspace: Option<String>,
-    #[serde(default)]
-    pub workspace_mode: Option<String>,
-    #[serde(default)]
-    pub workspace_label: Option<String>,
-    #[serde(default)]
-    pub worktree_status: Option<String>,
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub base_commit: Option<String>,
-    #[serde(default)]
-    pub live: bool,
-    #[serde(default)]
-    pub accepted: bool,
-    #[serde(default)]
-    pub can_rework: Option<bool>,
-    #[serde(default)]
-    pub manual_action_required: Option<bool>,
-    #[serde(default)]
-    pub runtime_health: Option<String>,
-    #[serde(default)]
-    pub runtime_phase: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub runtime: Option<TaskRuntime>,
-    #[serde(default)]
-    pub rework_blocked_reason: Option<String>,
-    #[serde(default)]
-    pub last_round: Option<TaskRound>,
-    #[serde(default)]
-    pub last_event: Option<serde_json::Value>,
-    #[serde(default)]
-    pub usage: Option<TaskDetailUsage>,
-    #[serde(default)]
-    pub usage_rounds: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub result_preview: Option<String>,
-    #[serde(default)]
-    pub result_preview_chars: Option<usize>,
-    #[serde(default)]
-    pub result_total_chars: Option<usize>,
-    #[serde(default)]
-    pub result_preview_complete: Option<bool>,
-    #[serde(default)]
-    pub result_preview_truncated: Option<bool>,
-    #[serde(default)]
-    pub result_finish_reason: Option<String>,
-    #[serde(default)]
-    pub event_count: Option<u64>,
-    #[serde(default)]
-    pub runtime_ready: Option<bool>,
-    #[serde(default)]
-    pub accepted_at: Option<String>,
-    #[serde(default)]
-    pub data_directory: Option<String>,
-    #[serde(default)]
-    pub report: Option<String>,
-    #[serde(default)]
-    pub created_at: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub cleanup_authorized: Option<bool>,
-    #[serde(default)]
-    pub max_tokens: Option<u64>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
 
 fn manager_entry_argument(manager_script: &Path) -> Result<&OsStr, String> {
     manager_script
@@ -244,13 +34,16 @@ pub async fn get_task_view(
     offset: Option<i64>,
     limit: Option<i64>,
 ) -> Result<serde_json::Value, String> {
+    let view = validate_task_view(&view)?;
+    let offset = page_offset(offset)?;
+    let limit = page_limit(limit)?;
     manager::request(
         "status",
         serde_json::json!({
             "id": id,
             "view": view,
-            "offset": offset.unwrap_or(0).max(0),
-            "limit": clamp_page_limit(limit)
+            "offset": offset,
+            "limit": limit
         }),
     )
     .await
@@ -378,7 +171,7 @@ mod tests {
         let script = std::fs::canonicalize(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
-                .join("prototype")
+                .join("src")
                 .join("server.mjs"),
         )
         .expect("manager script should exist in the checkout");
@@ -476,7 +269,7 @@ mod tests {
 
         assert_eq!(list.id, "task-0123456789ab");
         assert_eq!(list.summary, "bounded preview");
-        assert!(!list.summary_truncated);
+        assert_eq!(list.summary_truncated, None);
         assert_eq!(list.last_round, Some(1));
         assert_eq!(list.effort.as_deref(), Some("high"));
         assert_eq!(list.usage.as_ref().map(|usage| usage.requests), Some(2));
@@ -515,171 +308,57 @@ mod tests {
         assert!(detail.usage_rounds.is_empty());
     }
 
-    // Field names this crate declares for each manager shape. The bidirectional
-    // test below keeps the fixture and these lists in step: a new fixture field
-    // must be declared here, and a declared field must appear in the fixture
-    // unless it is an explicitly listed legacy extra.
-    const TASK_FIELDS: &[&str] = &[
-        "id",
-        "status",
-        "statusLabel",
-        "roundCount",
-        "provider",
-        "model",
-        "workspace",
-        "sourceWorkspace",
-        "workspaceMode",
-        "workspaceLabel",
-        "branch",
-        "baseCommit",
-        "runtimeHealth",
-        "cleanupAuthorized",
-        "summary",
-        "summaryTruncated",
-        "error",
-        "errorTruncated",
-        "live",
-        "accepted",
-        "effort",
-        "lastRound",
-        "maxTokens",
-        "usage",
-        "createdAt",
-        "updatedAt",
-        "kind",
-        "batchId",
-        "shardId",
-    ];
-    // Optional fields older records and research tasks may carry that the shared
-    // fixture does not exercise.
-    const TASK_LEGACY_EXTRA: &[&str] = &[
-        "sourceWorkspace",
-        "branch",
-        "baseCommit",
-        "summaryTruncated",
-        "errorTruncated",
-        "kind",
-        "batchId",
-        "shardId",
-    ];
-    const TASK_DETAIL_FIELDS: &[&str] = &[
-        "id",
-        "status",
-        "statusLabel",
-        "roundCount",
-        "roundId",
-        "provider",
-        "model",
-        "error",
-        "workspace",
-        "sourceWorkspace",
-        "workspaceMode",
-        "workspaceLabel",
-        "worktreeStatus",
-        "branch",
-        "baseCommit",
-        "live",
-        "accepted",
-        "canRework",
-        "manualActionRequired",
-        "runtimeHealth",
-        "runtimePhase",
-        "sessionId",
-        "runtime",
-        "reworkBlockedReason",
-        "lastRound",
-        "lastEvent",
-        "usage",
-        "usageRounds",
-        "resultPreview",
-        "resultPreviewChars",
-        "resultTotalChars",
-        "resultPreviewComplete",
-        "resultPreviewTruncated",
-        "resultFinishReason",
-        "eventCount",
-        "runtimeReady",
-        "acceptedAt",
-        "dataDirectory",
-        "report",
-        "createdAt",
-        "updatedAt",
-        "cleanupAuthorized",
-        "maxTokens",
-        "effort",
-    ];
-    const TASK_USAGE_FIELDS: &[&str] = &[
-        "available",
-        "requests",
-        "inputTokens",
-        "outputTokens",
-        "estimatedCostCny",
-        "costComplete",
-        "warnings",
-    ];
-    const TASK_DETAIL_USAGE_FIELDS: &[&str] = &[
-        "available",
-        "requests",
-        "inputTokens",
-        "outputTokens",
-        "estimatedCostCny",
-        "costComplete",
-        "limitState",
-        "warnings",
-    ];
-    const TASK_ROUND_FIELDS: &[&str] = &[
-        "number",
-        "roundId",
-        "startedAt",
-        "finishedAt",
-        "maxTokens",
-        "effort",
-    ];
+    #[test]
+    fn generated_task_models_accept_optional_contract_fields() {
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "task-0123456789ab",
+            "status": "running",
+            "workspace": "C:/work/task",
+            "summary": "bounded",
+            "live": true,
+            "accepted": false,
+            "kind": "research",
+            "batchId": "batch-1",
+            "shardId": "shard-1",
+            "summaryTruncated": true,
+            "errorTruncated": true
+        }))
+        .expect("task with research fields must deserialize");
+        assert_eq!(task.kind.as_deref(), Some("research"));
+        assert_eq!(task.batch_id.as_deref(), Some("batch-1"));
+        assert_eq!(task.shard_id.as_deref(), Some("shard-1"));
+        assert_eq!(task.summary_truncated, Some(true));
+        assert_eq!(task.error_truncated, Some(true));
 
-    fn assert_covers(name: &str, value: &serde_json::Value, declared: &[&str], extra: &[&str]) {
-        let keys: Vec<&str> = value
-            .as_object()
-            .unwrap_or_else(|| panic!("{name} must be an object"))
-            .keys()
-            .map(String::as_str)
-            .collect();
-        for key in &keys {
-            assert!(
-                declared.contains(key),
-                "{name}: fixture field {key} is not declared in the Rust struct"
-            );
-        }
-        for field in declared {
-            assert!(
-                keys.contains(field) || extra.contains(field),
-                "{name}: Rust declares {field} but the fixture does not carry it and it is not a listed legacy extra"
-            );
-        }
+        let detail: TaskDetail = serde_json::from_value(serde_json::json!({
+            "id": "task-0123456789ab",
+            "status": "running",
+            "workspace": "C:/work/task",
+            "kind": "research",
+            "batchId": "batch-1",
+            "shardId": "shard-1",
+            "summaryTruncated": true,
+            "errorTruncated": true
+        }))
+        .expect("detail with research fields must deserialize");
+        assert_eq!(detail.kind.as_deref(), Some("research"));
+        assert_eq!(detail.batch_id.as_deref(), Some("batch-1"));
+        assert_eq!(detail.shard_id.as_deref(), Some("shard-1"));
+        assert_eq!(detail.summary_truncated, Some(true));
+        assert_eq!(detail.error_truncated, Some(true));
     }
 
     #[test]
-    fn the_contract_fixture_and_the_rust_structs_declare_the_same_fields() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(CONTRACT_FIXTURE).expect("contract fixture must be valid JSON");
-        assert_covers("list", &fixture["list"], TASK_FIELDS, TASK_LEGACY_EXTRA);
-        assert_covers("detail", &fixture["detail"], TASK_DETAIL_FIELDS, &[]);
-        assert_covers(
-            "list.usage",
-            &fixture["list"]["usage"],
-            TASK_USAGE_FIELDS,
-            &[],
-        );
-        assert_covers(
-            "detail.usage",
-            &fixture["detail"]["usage"],
-            TASK_DETAIL_USAGE_FIELDS,
-            &[],
-        );
-        assert_covers(
-            "detail.lastRound",
-            &fixture["detail"]["lastRound"],
-            TASK_ROUND_FIELDS,
-            &["maxTokens"],
-        );
+    fn generated_task_models_reject_fields_outside_the_contract() {
+        let result = serde_json::from_value::<Task>(serde_json::json!({
+            "id": "task-0123456789ab",
+            "status": "running",
+            "workspace": "C:/work/task",
+            "summary": "bounded",
+            "live": true,
+            "accepted": false,
+            "unexpectedField": true
+        }));
+        assert!(result.is_err());
     }
 }

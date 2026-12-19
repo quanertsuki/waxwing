@@ -1,6 +1,6 @@
 // Locate the backend and the Node executable, then ask the CLI for every
 // other path. Rust never parses config.json, provider files, or settings:
-// `prototype/cli.mjs paths` is the single resolution the desktop shares with
+// `src/adapters/cli.mjs paths` is the single resolution the desktop shares with
 // the manager, so the two cannot disagree.
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,10 +28,10 @@ fn absolute_from_cwd(value: &str) -> Result<PathBuf, String> {
 }
 
 fn contains_backend(root: &Path) -> bool {
-    root.join("prototype").join("server.mjs").is_file()
+    root.join("src").join("server.mjs").is_file()
         || root
             .join("backend")
-            .join("prototype")
+            .join("src")
             .join("server.mjs")
             .is_file()
 }
@@ -44,7 +44,7 @@ pub fn repo_root() -> Result<PathBuf, String> {
         let root = absolute_from_cwd(&value)?;
         if !contains_backend(&root) {
             return Err(format!(
-                "WAXWING_BACKEND_DIR does not contain prototype/server.mjs: {}",
+                "WAXWING_BACKEND_DIR does not contain src/server.mjs: {}",
                 root.display()
             ));
         }
@@ -85,7 +85,7 @@ pub fn repo_root() -> Result<PathBuf, String> {
         }
         let root = if candidate
             .join("backend")
-            .join("prototype")
+            .join("src")
             .join("server.mjs")
             .is_file()
         {
@@ -97,7 +97,7 @@ pub fn repo_root() -> Result<PathBuf, String> {
             .map_err(|error| format!("Cannot resolve backend root: {error}"));
     }
 
-    Err("Cannot locate the Waxwing backend. Set WAXWING_BACKEND_DIR to the directory containing prototype/server.mjs.".to_string())
+    Err("Cannot locate the Waxwing backend. Set WAXWING_BACKEND_DIR to the directory containing src/server.mjs.".to_string())
 }
 
 /// The Node executable: an environment override, the bundled runtime beside
@@ -125,25 +125,25 @@ pub fn node_command() -> Result<String, String> {
     Ok("node".to_string())
 }
 
-fn prototype_dir() -> Result<PathBuf, String> {
+fn backend_dir() -> Result<PathBuf, String> {
     let root = repo_root()?;
-    let prototype = if root
+    let backend = if root
         .join("backend")
-        .join("prototype")
+        .join("src")
         .join("server.mjs")
         .is_file()
     {
-        root.join("backend").join("prototype")
+        root.join("backend")
     } else {
-        root.join("prototype")
+        root
     };
-    if !prototype.join("server.mjs").is_file() {
+    if !backend.join("src").join("server.mjs").is_file() {
         return Err(format!(
             "Manager script does not exist: {}. Set WAXWING_BACKEND_DIR to the backend root.",
-            prototype.join("server.mjs").display()
+            backend.join("src").join("server.mjs").display()
         ));
     }
-    Ok(prototype)
+    Ok(backend)
 }
 
 /// The JSON document printed by `node cli.mjs paths`; shared with the Node
@@ -174,11 +174,11 @@ pub fn parse_manager_paths(json: &str) -> Result<ManagerPaths, String> {
 }
 
 fn resolve_manager_paths() -> Result<ManagerPaths, String> {
-    let prototype = prototype_dir()?;
+    let backend = backend_dir()?;
     let output = Command::new(node_command()?)
-        .arg("cli.mjs")
+        .arg("src/adapters/cli.mjs")
         .arg("paths")
-        .current_dir(&prototype)
+        .current_dir(&backend)
         .output()
         .map_err(|error| format!("Cannot run the Waxwing CLI to resolve paths: {error}"))?;
     if !output.status.success() {
@@ -255,7 +255,7 @@ mod tests {
     fn manager_entry_is_a_relative_file_name() {
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join("prototype")
+            .join("src")
             .join("server.mjs");
         assert_eq!(
             script.file_name().and_then(|name| name.to_str()),

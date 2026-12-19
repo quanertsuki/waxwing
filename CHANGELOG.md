@@ -306,6 +306,10 @@ These public exports and modules are removed without a deprecation release.
 
 ### Compatibility
 
-- `DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` environment variables remain aliases
-- Legacy `prototype/` entry points remain through `0.1.x`
-- `ds_*` MCP tools remain through `0.1.x` and may be removed in `0.2.0`
+- `DSH_SUBAGENT_*` and `DSH_PROTOTYPE_*` environment variables are deprecated
+  compatibility aliases retained through `0.3.x` and removed in `0.4.0`
+- Legacy `prototype/` entry points are deprecated compatibility forwarders
+  retained through `0.3.x` and removed in `0.4.0`
+- `ds_*` MCP tools are deprecated compatibility aliases retained through
+  `0.3.x` and removed in `0.4.0`; the alias and version are declared in
+  `src/adapters/mcp.mjs`

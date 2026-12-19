@@ -9,11 +9,17 @@ import {
   NORMAL_RETAINED,
 } from '../../src/runtime/settlement.mjs';
 import {TaskLifecycle} from '../../src/tasks/lifecycle.mjs';
+import {capabilitiesFor} from '../../src/providers/registry.mjs';
+import {RoundSpecBuilder} from '../../src/providers/round-spec.mjs';
 
 const NOW = '2026-10-29T00:00:00.000Z';
 
 function settlement(overrides = {}) {
-  return new RuntimeSettlement({now: () => NOW, ...overrides});
+  return new RuntimeSettlement({
+    now: () => NOW,
+    rounds: new RoundSpecBuilder({capabilities: capabilitiesFor, maxTokens: 1024}),
+    ...overrides,
+  });
 }
 
 function task(status = 'running', extra = {}) {
@@ -241,8 +247,7 @@ test('terminal results complete or fail the round and never mutate the source', 
 
 test('first-round fallback hands off only one failed first round', () => {
   const service = settlement({
-    fallbackProvider: name => ({name, type: 'dsh-sdk', model: 'fallback'}),
-    supportsEffort: () => true,
+    fallbackProvider: name => ({name, type: 'openai-chat', model: 'fallback', supportsReasoning: true}),
   });
   const message = {kind: 'error', roundId: 'round-1', error: 'primary failed', finishReason: 'error'};
   const outcome = service.firstRoundFailure({...task(), rounds: [{...task().rounds[0], effort: 'high'}]}, message, 'fallback');
@@ -256,7 +261,7 @@ test('first-round fallback hands off only one failed first round', () => {
   assert.equal(service.firstRoundFailure({...task(), rounds: [{}, {}]}, message, 'fallback'), null);
   assert.equal(service.firstRoundFailure(task(), message, 'first'), null, 'the same provider is not retried');
 
-  const noEffort = settlement({fallbackProvider: name => ({name})});
+  const noEffort = settlement({fallbackProvider: name => ({name, type: 'openai-chat', model: 'plain'})});
   assert.equal(noEffort.firstRoundFailure(task(), message, 'fallback').fallback.effort, null);
 });
 

@@ -1,6 +1,6 @@
 // Public composition root. `createManager` assembles the deepened modules
-// exported below; the prototype/ paths remain only as entry-point forwarders.
-export {createManager} from '../prototype/manager.mjs';
+// exported below; prototype/ keeps deprecated 0.1 forwarding entries only.
+export {createManager} from './manager.mjs';
 export {TaskLifecycle} from './tasks/lifecycle.mjs';
 export {TaskTransaction} from './tasks/transaction.mjs';
 export {

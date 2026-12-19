@@ -191,7 +191,9 @@ waxwing research-collect research-xxxxxxxxxxxx
 waxwing-mcp
 ```
 
-公开工具使用 `waxwing_*` 前缀。完整的 `ds_*` 工具目录继续作为兼容别名提供。
+公开工具使用 `waxwing_*` 前缀。`ds_*` 名称是 `0.1` 的兼容别名，现标记为已废弃，
+保留到 `0.3.x`，在 `0.4.0` 移除；别名与退役版本集中声明在
+`src/adapters/mcp.mjs`。
 
 核心工具包括 `create`、`list`、`status`、`wait`、`rework`、`accept`、`cancel`、
 `close`、`cleanup_worktree`、`export`、`preview_delete` 和 `delete`。
@@ -284,7 +286,8 @@ Worker 每 5 秒发送心跳。20 秒无心跳只把运行时标记为 `unhealth
 | `WAXWING_PORT` | 回环管理器端口，默认 `43187` |
 | `WAXWING_BACKEND_DIR` | 桌面端使用的自定义后端根目录 |
 
-`0.1.x` 继续支持 `DSH_SUBAGENT_*` 和 `DSH_PROTOTYPE_*` 兼容别名。
+`DSH_SUBAGENT_*` 和 `DSH_PROTOTYPE_*` 是已废弃的兼容别名，保留到 `0.3.x`，
+与 `prototype/` 转发入口一起在 `0.4.0` 移除。
 
 ## 安全模型
 
